@@ -52,6 +52,9 @@ type Rules struct {
 	NeutralPrefixes []string
 	// RepositorySupertypes: interfaces implemented at runtime by Spring Data.
 	RepositorySupertypes Set
+	// MarkerInterfaces declare no methods, so implementing one cannot make a
+	// method an override.
+	MarkerInterfaces Set
 	// ObjectMethods are always dispatched dynamically when overridden.
 	ObjectMethods Set
 	// Serialization members are invoked by java.io serialisation.
@@ -257,6 +260,8 @@ func Default() *Rules {
 			"CassandraRepository", "KeyValueRepository", "RevisionRepository",
 			"JpaRepositoryImplementation", "ListQuerydslPredicateExecutor",
 		),
+		MarkerInterfaces: set("Serializable", "Cloneable", "RandomAccess", "EventListener",
+			"Remote", "Annotation", "Any"),
 		ObjectMethods: set("toString", "equals", "hashCode", "clone", "finalize", "compareTo", "close"),
 		Serialization: set("serialVersionUID", "serialPersistentFields", "readObject",
 			"writeObject", "readObjectNoData", "readResolve", "writeReplace", "readExternal",

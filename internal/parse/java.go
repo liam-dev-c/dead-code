@@ -133,6 +133,8 @@ func (w *walker) javaImport(n *sitter.Node) {
 	imp := model.Import{}
 	for _, ch := range children(n) {
 		switch ch.Type() {
+		case "static":
+			imp.Static = true
 		case "scoped_identifier", "identifier":
 			imp.Path = w.text(ch)
 		case "asterisk":

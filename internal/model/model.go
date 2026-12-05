@@ -116,6 +116,7 @@ type Import struct {
 	Path     string // a.b.C; without the trailing .* for wildcard imports
 	Alias    string // Kotlin `import a.b.C as D`
 	Wildcard bool
+	Static   bool // Java `import static`
 }
 
 func (i Import) Last() string { return LastSegment(i.Path) }

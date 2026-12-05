@@ -141,18 +141,26 @@ Each step is labelled with how it was reached:
 - `.java`, `.kt` and `.aj` files are parsed. AspectJ files are parsed
   approximately with the Java grammar and everything in them is a root,
   because aspects are woven in rather than called.
-- **Test code** is decided by the source set directly below `src/`: `test`,
-  `tests`, `it`, `jmh`, `testFixtures` or any `*Test`/`*Tests`
-  (e.g. `integrationTest`). A package named `test`, as in
-  `org.springframework.test`, is production code. Repositories without
-  `src/` use a top-level `test/` or `tests/`. Test code is skipped unless
-  `-test` is given.
+- **Production code** is only the `main` and `generated` source sets of the
+  Maven/Gradle layout (`src/main/java`, `src/generated/kotlin`, ...).
+  Everything else counts as test code and is skipped unless `-test` is given:
+  - any other source set: `test`, `integrationTest`, `testFixtures`, `jmh`,
+    `docs`, ...;
+  - any directory above `src/` whose name contains the word `test`, `tests`,
+    `testing`, `integration`, `it`, `e2e` or `fixtures`, e.g.
+    `integration-tests/`, `test-utils/`, `e2eTests/`. Names are split on
+    punctuation and camelCase, so `latest/` and `contest/` are production.
+
+  Directories below a source set are packages and never count: `test` in
+  `org.springframework.test` is production. Outside the Maven/Gradle layout,
+  any directory with a test word counts, which also catches generated test
+  sources such as `build/generated/.../test`.
 - **Build output** (`build/`, `target/` outside `src/`) is skipped, except
   `build/generated*` and `target/generated-sources`. Those are read because
   annotation processors (MapStruct, Dagger, ...) generate code that calls user
   code. Run your build first so they exist.
 - **Generated files** are analysed but not reported (unless `-generated`).
-  A file is generated if it is under build output, or if its first 4 KB
+  A file is generated if it is in `src/generated` or build output, or if its first 4 KB
   contain `@Generated`, `DO NOT EDIT`, `Code generated` or
   `Automatically generated`.
 - **Resource files** (`.xml .yml .yaml .properties .factories .imports .conf
@@ -204,6 +212,11 @@ Starting from the roots, everything a live declaration uses becomes live:
 - **Types** are resolved through imports: the same file, the same package,
   an explicit or wildcard import, a Kotlin import alias, or a fully-qualified
   name. Nested types are matched by name.
+- **Member imports**: a Java `import static a.B.m` or `import static a.B.*`,
+  or a Kotlin import of an object or companion member
+  (`import a.Registry.register`, `import a.Foo.Companion.make`). When the
+  imported name is used, the owning type becomes live, because the code never
+  names the type itself.
 - **Methods, fields and properties** are matched by name. A member becomes
   live when its name is used by live code **and** its owning type is live. A
   live member also makes its owner live. Private members only match uses in
@@ -242,7 +255,7 @@ Reflection makes certainty impossible, so each finding is graded:
 | Confidence | When |
 |------------|------|
 | `high` | No known mechanism uses it. |
-| `medium` | It has an annotation that is neither recognised nor declared in the repository. Or it is a public bean accessor (getter/setter), or the field behind one. Or it is a Java method without `@Override` in a class with a library supertype, so it may implement a library method. Or it is marked `@SuppressWarnings("unused")`. |
+| `medium` | It has an annotation that is neither recognised nor declared in the repository. Or it is a public bean accessor (getter/setter), or the field behind one. Or it is a Java method without `@Override` in a class with a library supertype, so it may implement a library method. Marker interfaces such as `Serializable` and `Cloneable` have no methods, so they don't count. Or it is marked `@SuppressWarnings("unused")`. |
 | `low` | It is a field, property or accessor of a data-like type: Lombok `@Data`/`@Value`/`@Builder`/..., Kotlin `data class`, record, Jackson/JAXB-annotated, or a name ending in `Dto`, `Request`, `Response`, `Payload`, `Json`, `Body` or `Form`. Serialisation may use it. |
 
 Uncertainty propagates. Code reachable only from a medium (or low) finding is

@@ -97,6 +97,7 @@ type analyzer struct {
 	privAlias   map[fileName][]aliasEntry // (file, reference name) -> private members
 	inRepoAnns  map[string]bool
 	importAlias map[*model.File]map[string]model.Import
+	memberImps  map[*model.File]*memberImports
 
 	live      map[*model.Decl]Reason
 	queue     []*model.Decl
@@ -126,6 +127,14 @@ type langName struct {
 	name   string
 }
 
+// memberImports are a file's imports of members (Java `import static`,
+// Kotlin imports of object members). Code using an imported member never
+// names its owner, so the import is what makes the owner live.
+type memberImports struct {
+	explicit map[string][]*model.Decl // member name -> owning types
+	wildcard []*model.Decl            // owners of `import static a.B.*`
+}
+
 type supers struct {
 	internal []*model.Decl
 	external []string
@@ -141,7 +150,8 @@ func Run(res *parse.Result, opts Options) *Result {
 		topByFQN: map[string][]*model.Decl{}, alias: map[string][]aliasEntry{},
 		privAlias:  map[fileName][]aliasEntry{},
 		inRepoAnns: map[string]bool{}, importAlias: map[*model.File]map[string]model.Import{},
-		live: map[*model.Decl]Reason{}, refNames: map[string]*model.Decl{},
+		memberImps: map[*model.File]*memberImports{},
+		live:       map[*model.Decl]Reason{}, refNames: map[string]*model.Decl{},
 		ktNames: map[string]*model.Decl{}, fileNames: map[*model.File]map[string]*model.Decl{},
 		extMemo: map[*model.Decl]int{}, repoMemo: map[*model.Decl]int{},
 		superMemo: map[*model.Decl]supers{}, subtypes: map[*model.Decl][]*model.Decl{},
@@ -247,6 +257,9 @@ func (a *analyzer) index() {
 			}
 		}
 	}
+	for _, f := range a.files {
+		a.indexMemberImports(f)
+	}
 	for _, t := range a.decls {
 		if t.Kind.IsType() {
 			in, _ := a.supertypes(t)
@@ -254,6 +267,37 @@ func (a *analyzer) index() {
 				a.subtypes[s] = append(a.subtypes[s], t)
 			}
 		}
+	}
+}
+
+func (a *analyzer) indexMemberImports(f *model.File) {
+	mi := &memberImports{explicit: map[string][]*model.Decl{}}
+	for _, imp := range f.Imports {
+		// Kotlin has no static imports: any import may name an object member.
+		if f.Lang == model.Java && !imp.Static {
+			continue
+		}
+		if imp.Wildcard {
+			if t, ok := a.typesByFQN[strings.TrimSuffix(imp.Path, ".Companion")]; ok {
+				mi.wildcard = append(mi.wildcard, t)
+			}
+			continue
+		}
+		if _, isType := a.typesByFQN[imp.Path]; isType {
+			continue
+		}
+		i := strings.LastIndexByte(imp.Path, '.')
+		if i < 0 {
+			continue
+		}
+		// Companion members are folded into their class: a.Foo.Companion.bar.
+		owner := strings.TrimSuffix(imp.Path[:i], ".Companion")
+		if t, ok := a.typesByFQN[owner]; ok {
+			mi.explicit[imp.Last()] = append(mi.explicit[imp.Last()], t)
+		}
+	}
+	if len(mi.explicit) > 0 || len(mi.wildcard) > 0 {
+		a.memberImps[f] = mi
 	}
 }
 
@@ -566,8 +610,10 @@ func (a *analyzer) hasLibrarySupertype(t *model.Decl, seen map[*model.Decl]bool)
 	}
 	seen[t] = true
 	in, ext := a.supertypes(t)
-	if len(ext) > 0 {
-		return true
+	for _, e := range ext {
+		if !a.r.MarkerInterfaces[e] {
+			return true
+		}
 	}
 	for _, s := range in {
 		if a.hasLibrarySupertype(s, seen) {
@@ -783,6 +829,16 @@ func (a *analyzer) useMemberName(f *model.File, name string, from *model.Decl, w
 		return
 	}
 	fn[name] = from
+	if mi := a.memberImps[f]; mi != nil {
+		for _, t := range mi.explicit[name] {
+			a.mark(t, why)
+		}
+		for _, t := range mi.wildcard {
+			if hasMember(t, name) {
+				a.mark(t, why)
+			}
+		}
+	}
 	if _, ok := a.refNames[name]; !ok {
 		a.refNames[name] = from
 	}
@@ -797,6 +853,17 @@ func (a *analyzer) useMemberName(f *model.File, name string, from *model.Decl, w
 		a.doneNames[k] = true
 		a.useCandidates(a.alias[name], kotlin, why)
 	}
+}
+
+func hasMember(t *model.Decl, name string) bool {
+	for _, m := range t.Members {
+		for _, al := range memberAliases(m) {
+			if al.name == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // useCandidates marks the members a used name may denote. Members whose

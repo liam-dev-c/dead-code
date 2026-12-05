@@ -5,7 +5,7 @@ import lombok.Data;
 
 @Entity
 @Data
-public class User {
+public class User extends BaseEntity {
     @Id
     @GeneratedValue
     private Long id;
