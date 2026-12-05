@@ -133,7 +133,8 @@ func WhyLive(w io.Writer, res *analysis.Result, d *model.Decl) {
 	}
 }
 
-// Find returns declarations whose FQN, local name or simple name equals q.
+// Find resolves a -whylive argument: exact FQN matches win, then suffix
+// matches (Outer.method), then simple names.
 func Find(decls []*model.Decl, q string) []*model.Decl {
 	var exact, local, simple []*model.Decl
 	for _, d := range decls {

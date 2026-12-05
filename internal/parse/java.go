@@ -133,8 +133,6 @@ func (w *walker) javaImport(n *sitter.Node) {
 	imp := model.Import{}
 	for _, ch := range children(n) {
 		switch ch.Type() {
-		case "static":
-			imp.Static = true
 		case "scoped_identifier", "identifier":
 			imp.Path = w.text(ch)
 		case "asterisk":
@@ -164,7 +162,7 @@ func (w *walker) javaModifiers(mods *sitter.Node, c ctx, d *model.Decl) []model.
 func (w *walker) javaAnnotation(n *sitter.Node, c ctx) model.Annotation {
 	a := model.Annotation{}
 	if name := n.ChildByFieldName("name"); name != nil {
-		a.Name = lastSegment(w.text(name))
+		a.Name = model.LastSegment(w.text(name))
 	}
 	if args := n.ChildByFieldName("arguments"); args != nil {
 		a.Strings = w.collectStrings(args, w.javaString, "string_literal", "text_block")
@@ -226,8 +224,8 @@ func (w *walker) javaType(n *sitter.Node, kind model.Kind, c ctx) {
 	}
 }
 
-// javaTypeNames returns the simple names of the types listed under n
-// (e.g. `extends Base<T> implements a.b.I, J`).
+// javaTypeNames returns the types listed under n without type arguments:
+// `extends Base<T> implements a.b.I, J` gives Base, a.b.I, J.
 func (w *walker) javaTypeNames(n *sitter.Node) []string {
 	var out []string
 	var rec func(*sitter.Node)

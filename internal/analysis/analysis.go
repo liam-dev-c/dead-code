@@ -3,14 +3,14 @@
 //
 // The approach follows golang.org/x/tools/cmd/deadcode: start from roots
 // (main functions, framework entry points, names mentioned in resource files)
-// and repeatedly add whatever live code references. Without full type
-// resolution, method calls are resolved by name in the spirit of Rapid Type
-// Analysis: a call to `foo` reaches every member named `foo` whose owning type
-// is itself live. A member of a type that is never reached cannot be live.
+// and repeatedly add whatever live code references. There is no type
+// resolution, so members are resolved by name in the spirit of Rapid Type
+// Analysis: a use of `foo` reaches every member named `foo` whose owning type
+// is itself live, and a live method reaches its overrides in live subtypes.
 //
-// The analysis is designed to err on the side of keeping code alive: a
-// reported declaration should be safe to delete, modulo reflection that no
-// rule describes (see Confidence).
+// Errors are biased towards keeping code alive. Declarations that may still
+// be used reflectively are reported with lower confidence, and so is code
+// reachable only from them.
 package analysis
 
 import (
@@ -35,10 +35,12 @@ type Options struct {
 	Tests bool
 }
 
-// Reason explains why a declaration is live.
 type Reason struct {
-	Kind   string      // root, ref, member, override, resource, string, ...
-	From   *model.Decl // the live declaration that caused this one to be live
+	// root, resource, ref, string, member (owner of a live member), override,
+	// bound (used by a framework once its owner is live) or soft (a medium/low
+	// finding treated as a root to grade the code it reaches).
+	Kind   string
+	From   *model.Decl // the live declaration that made this one live; nil for roots
 	Detail string
 }
 
@@ -129,7 +131,6 @@ type supers struct {
 	external []string
 }
 
-// Run analyses the parsed repository.
 func Run(res *parse.Result, opts Options) *Result {
 	if opts.Rules == nil {
 		opts.Rules = rules.Default()
@@ -207,9 +208,6 @@ func (a *analyzer) softRoot(d *model.Decl) *model.Decl {
 	return d
 }
 
-// ---------------------------------------------------------------------------
-// Indexing
-
 func (a *analyzer) index() {
 	for _, f := range a.files {
 		for _, imp := range f.Imports {
@@ -221,7 +219,6 @@ func (a *analyzer) index() {
 			}
 		}
 		for _, d := range f.Decls {
-			d.ID = len(a.decls)
 			a.decls = append(a.decls, d)
 			if d.Kind.IsType() {
 				a.typesByName[d.Name] = append(a.typesByName[d.Name], d)
@@ -351,9 +348,6 @@ func (a *analyzer) metaAnnotations() {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Roots
-
 func (a *analyzer) mark(d *model.Decl, why Reason) {
 	if _, ok := a.live[d]; ok {
 		return
@@ -370,7 +364,7 @@ func (a *analyzer) roots() {
 	}
 	for _, f := range a.files {
 		for _, r := range f.TopRefs {
-			a.resolveRef(f, r.Name, nil)
+			a.resolveRef(f, r, nil)
 		}
 		for _, q := range f.TopQual {
 			a.resolveQualified(q, nil)
@@ -542,7 +536,7 @@ func (a *analyzer) supertypes(t *model.Decl) (internal []*model.Decl, external [
 			if c, ok := a.typesByFQN[s]; ok {
 				internal = append(internal, c)
 			} else {
-				external = append(external, lastSegment(s))
+				external = append(external, model.LastSegment(s))
 			}
 			continue
 		}
@@ -562,15 +556,10 @@ func (a *analyzer) supertypes(t *model.Decl) (internal []*model.Decl, external [
 	return
 }
 
-func lastSegment(s string) string {
-	if i := strings.LastIndexByte(s, '.'); i >= 0 {
-		return s[i+1:]
-	}
-	return s
-}
-
 // hasLibrarySupertype reports whether t explicitly extends or implements,
-// directly or through repository types, a type defined outside the repository.
+// directly or through repository types, a type defined outside the
+// repository. Unlike hasExternalAncestor it ignores implicit supertypes
+// (java.lang.Enum, Record), which have no methods worth overriding by accident.
 func (a *analyzer) hasLibrarySupertype(t *model.Decl, seen map[*model.Decl]bool) bool {
 	if seen[t] {
 		return false
@@ -589,7 +578,7 @@ func (a *analyzer) hasLibrarySupertype(t *model.Decl, seen map[*model.Decl]bool)
 }
 
 // hasExternalAncestor reports whether t inherits from a type defined outside
-// the repository, whose code may call t's overriding methods.
+// the repository, including implicit ones, whose code may call t's overrides.
 func (a *analyzer) hasExternalAncestor(t *model.Decl) bool {
 	switch a.extMemo[t] {
 	case 1, 2:
@@ -639,9 +628,6 @@ func (a *analyzer) isRepository(t *model.Decl) bool {
 	return res
 }
 
-// ---------------------------------------------------------------------------
-// Propagation
-
 func (a *analyzer) process(d *model.Decl) {
 	if d.Owner != nil {
 		a.mark(d.Owner, Reason{Kind: "member", From: d})
@@ -664,7 +650,7 @@ func (a *analyzer) process(d *model.Decl) {
 		a.markOverriders(d.Owner, d, map[*model.Decl]bool{})
 	}
 	for _, r := range d.Refs {
-		a.resolveRef(d.File, r.Name, d)
+		a.resolveRef(d.File, r, d)
 	}
 	for _, q := range d.Qualified {
 		a.resolveQualified(q, d)
@@ -677,11 +663,11 @@ func (a *analyzer) process(d *model.Decl) {
 	}
 }
 
-// Dynamic dispatch through repository supertypes. A call through a supertype,
-// or a framework/API entry point declared on one, reaches the overriding
-// methods of every live subtype: the RTA rule, with overriding approximated
-// by name and parameter count.
-
+// canOverride, overrides, markOverriders and liveOverridden implement dynamic
+// dispatch through repository supertypes: a live method (called, or an entry
+// point such as an @GetMapping on an interface) reaches its overrides in every
+// live subtype. This is the RTA rule, with overriding approximated by name and
+// parameter count.
 func canOverride(m *model.Decl) bool {
 	return m.Kind == model.KindMethod && m.Owner != nil && !m.Has("static") && !m.IsPrivate()
 }
@@ -713,7 +699,6 @@ func (a *analyzer) markOverriders(t, m *model.Decl, seen map[*model.Decl]bool) {
 	}
 }
 
-// liveOverridden returns a live repository method that m overrides, if any.
 func (a *analyzer) liveOverridden(m *model.Decl) *model.Decl {
 	if !canOverride(m) {
 		return nil
@@ -795,7 +780,7 @@ func (a *analyzer) useMemberName(f *model.File, name string, from *model.Decl, w
 		a.fileNames[f] = fn
 	}
 	if _, ok := fn[name]; ok {
-		return // already resolved from this file
+		return
 	}
 	fn[name] = from
 	if _, ok := a.refNames[name]; !ok {
@@ -895,9 +880,6 @@ func (a *analyzer) typeVisible(t *model.Decl, f *model.File) bool {
 	}
 	return false
 }
-
-// ---------------------------------------------------------------------------
-// Findings
 
 func (a *analyzer) findings(live map[*model.Decl]Reason, level map[*model.Decl]Confidence, notes map[*model.Decl]string) []Finding {
 	var out []Finding

@@ -21,28 +21,27 @@ import (
 	"github.com/liam-dev-c/dead-code/internal/model"
 )
 
-// Result is everything extracted from a repository.
 type Result struct {
-	Root  string
 	Files []*model.File
 	// ResourceNames are dotted names (candidate FQNs) found in non-source
 	// files such as Spring XML, spring.factories, META-INF/services and YAML.
 	ResourceNames map[string][]string // name -> files mentioning it
 }
 
-// Options controls discovery.
 type Options struct {
 	IncludeTests bool
 }
 
-// Directories that never contain sources worth analysing. Generated sources
-// below build/ and target/ are still read (see isGeneratedSourceDir) because
-// annotation processors such as MapStruct emit code that calls user code.
+// Directories outside src/ that never hold sources. build/ and target/ are
+// handled separately: their generated sources are read (see
+// hasGeneratedSources) because annotation processors such as MapStruct emit
+// code that calls user code.
 var skipDirs = map[string]bool{
 	".git": true, ".gradle": true, ".idea": true, ".mvn": true, "node_modules": true,
 	".kotlin": true, "out": true, ".svn": true, ".hg": true, "bin": true,
 }
 
+// Non-source files scanned for fully-qualified class names.
 var resourceExts = map[string]bool{
 	".xml": true, ".yml": true, ".yaml": true, ".properties": true,
 	".factories": true, ".imports": true, ".conf": true, ".json": true,
@@ -50,7 +49,9 @@ var resourceExts = map[string]bool{
 	".vm": true, ".graphqls": true, ".sql": true, ".groovy": true,
 }
 
-// Load walks root and parses every Java and Kotlin file found.
+// Load parses every .java, .kt and .aj (AspectJ, parsed as Java) file below
+// root, skipping test source sets unless opts.IncludeTests is set, and scans
+// resource files for class names.
 func Load(root string, opts Options) (*Result, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -102,7 +103,7 @@ func Load(root string, opts Options) (*Result, error) {
 	}
 	sort.Strings(sources)
 
-	res := &Result{Root: root, Files: make([]*model.File, len(sources))}
+	res := &Result{Files: make([]*model.File, len(sources))}
 	var wg sync.WaitGroup
 	jobs := make(chan int)
 	for w := 0; w < runtime.NumCPU(); w++ {
@@ -200,7 +201,6 @@ func isUnderBuildDir(rel string) bool {
 	return false
 }
 
-// inSourceTree reports whether rel is below a src/ directory.
 func inSourceTree(rel string) bool {
 	for _, s := range strings.Split(filepath.ToSlash(rel), "/") {
 		if s == "src" {
@@ -273,14 +273,11 @@ func scanResources(root string, paths []string) map[string][]string {
 	return out
 }
 
-// ---------------------------------------------------------------------------
-// Shared walker state.
-
 type ctx struct {
 	owner  *model.Decl // enclosing type, for new member declarations
 	target *model.Decl // declaration that receives references; nil = file root
 	inBody bool        // inside executable code: nested declarations are local
-	inAnn  bool        // inside an annotation
+	inAnn  bool
 	// noStrings is set inside annotations whose string arguments are not
 	// names (@SuppressWarnings("unused") must not reference a member "unused").
 	noStrings bool
@@ -308,11 +305,10 @@ func (w *walker) newDecl(kind model.Kind, name string, n *sitter.Node, c ctx) *m
 }
 
 func (w *walker) addRef(c ctx, name string, n *sitter.Node) {
-	r := model.Ref{Name: name, Line: int(n.StartPoint().Row) + 1}
 	if c.target == nil {
-		w.f.TopRefs = append(w.f.TopRefs, r)
+		w.f.TopRefs = append(w.f.TopRefs, name)
 	} else {
-		c.target.Refs = append(c.target.Refs, r)
+		c.target.Refs = append(c.target.Refs, name)
 	}
 }
 
@@ -350,13 +346,6 @@ func (w *walker) addStr(c ctx, s string) {
 	default:
 		c.target.Strings = append(c.target.Strings, s)
 	}
-}
-
-func lastSegment(s string) string {
-	if i := strings.LastIndexByte(s, '.'); i >= 0 {
-		return s[i+1:]
-	}
-	return s
 }
 
 func children(n *sitter.Node) []*sitter.Node {

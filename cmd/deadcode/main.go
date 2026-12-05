@@ -20,29 +20,19 @@ const usage = `The deadcode command reports unreachable code in Java and Kotlin 
 
 Usage: deadcode [flags] [dir]
 
-The analysis starts from roots and reports every class, method, field and
-property that cannot be reached from them. Roots are:
+It reports every class, method, field and property that cannot be reached
+from the program's roots: main methods, framework entry points (Spring,
+JPA, Jackson, JAX-RS/CDI, JUnit with -test, ...), classes named in resource
+files, and with -library the public API. Code used only by dead code is
+dead too. Lombok-generated accessors and builders keep their fields alive.
 
-  - main methods and Kotlin top-level main functions;
-  - framework entry points: Spring beans and @Bean methods, request
-    mappings, listeners and scheduled jobs, JPA entities and callbacks,
-    Jackson creators, JAX-RS/CDI resources, JUnit tests (with -test), ...;
-  - classes named in resource files (Spring XML, spring.factories,
-    AutoConfiguration.imports, META-INF/services, YAML, properties);
-  - with -library, the public API.
+Each finding has a confidence: high (nothing known uses it), medium (an
+unrecognised annotation, a public bean accessor, a possible override of a
+library method) or low (a member of a serialised data type). Code reachable
+only from a medium or low finding inherits that confidence. By default only
+high-confidence findings are shown.
 
-Reachability uses the reference graph: a declaration that is used only by
-dead code is dead too. Method calls are resolved by name, and a method is
-live only if its owning class is live. Overrides of library methods (e.g.
-Runnable.run) are live whenever their class is.
-
-Lombok is understood: generated accessors (@Getter/@Setter/@Data/@Value),
-builders (@Builder, @Singular) and withers keep the backing fields alive.
-
-Each finding has a confidence: high (no known mechanism uses it), medium
-(it carries an unrecognised annotation, or is a public bean accessor) or
-low (it is a member of a serialised data type and may be used by
-reflection). By default only high-confidence findings are shown.
+See README.md for the full model and its limitations.
 
 Flags:
 `
