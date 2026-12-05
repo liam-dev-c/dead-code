@@ -13,5 +13,15 @@ public class TraceFilter extends OncePerRequestFilter {
         chain.doFilter(req, res);
     }
 
-    protected void notAnOverride() {} // dead
+    protected void notAnOverride() {} // dead:medium
+
+    public void legacyHook() { // dead:medium
+        assist();
+    }
+
+    private void assist() {} // dead:medium
+
+    @SuppressWarnings("unused")
+    private void keptOnPurpose() { // dead:medium
+    }
 }

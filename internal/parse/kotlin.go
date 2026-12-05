@@ -162,6 +162,7 @@ func (w *walker) kotlinAnnotation(n *sitter.Node, c ctx) model.Annotation {
 		a.Name = w.userTypeName(ut)
 	}
 	c.inAnn = true
+	c.noStrings = c.noStrings || textAnnotations[a.Name]
 	w.kotlin(n, c)
 	return a
 }
@@ -229,7 +230,13 @@ func (w *walker) kotlinType(n *sitter.Node, c ctx) {
 			w.kotlinPrimaryConstructor(ch, c)
 		case "delegation_specifier":
 			if ut := findFirst(ch, "user_type"); ut != nil {
-				d.Supertypes = append(d.Supertypes, w.userTypeName(ut))
+				var parts []string
+				for _, p := range children(ut) {
+					if p.Type() == "type_identifier" {
+						parts = append(parts, w.text(p))
+					}
+				}
+				d.Supertypes = append(d.Supertypes, strings.Join(parts, "."))
 			}
 			w.kotlin(ch, c)
 		default:

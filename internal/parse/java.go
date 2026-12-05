@@ -170,6 +170,7 @@ func (w *walker) javaAnnotation(n *sitter.Node, c ctx) model.Annotation {
 		a.Strings = w.collectStrings(args, w.javaString, "string_literal", "text_block")
 	}
 	c.inAnn = true
+	c.noStrings = c.noStrings || textAnnotations[a.Name]
 	w.java(n, c)
 	return a
 }
@@ -203,8 +204,10 @@ func (w *walker) javaType(n *sitter.Node, kind model.Kind, c ctx) {
 	if kind == model.KindInterface || kind == model.KindAnnotation {
 		d.Modifiers["abstract"] = true
 	}
-	if c.owner.Owner != nil && c.owner.Owner.Kind == model.KindInterface {
+	if o := d.Owner; o != nil && (o.Kind == model.KindInterface || o.Kind == model.KindAnnotation) {
+		// Types nested in interfaces are implicitly public and static.
 		d.Modifiers["static"] = true
+		d.Modifiers["public"] = true
 	}
 	for i, ch := range children(n) {
 		switch {
@@ -234,7 +237,9 @@ func (w *walker) javaTypeNames(n *sitter.Node) []string {
 			out = append(out, w.text(n))
 			return
 		case "scoped_type_identifier":
-			out = append(out, lastSegment(w.text(n)))
+			// Keep the qualifier: `implements jakarta.x.Trigger` must not
+			// resolve to an unrelated repository type named Trigger.
+			out = append(out, strings.Join(strings.Fields(w.text(n)), ""))
 			return
 		case "generic_type":
 			if base := firstChildOfType(n, "type_identifier", "scoped_type_identifier"); base != nil {
@@ -253,9 +258,6 @@ func (w *walker) javaTypeNames(n *sitter.Node) []string {
 func (w *walker) javaMethod(n *sitter.Node, c ctx) {
 	name := n.ChildByFieldName("name")
 	d := w.newDecl(model.KindMethod, w.text(name), name, c)
-	if c.owner.Kind == model.KindInterface {
-		d.Modifiers["public"] = true
-	}
 	c.target = d
 	for i, ch := range children(n) {
 		switch {
@@ -286,6 +288,10 @@ func (w *walker) javaMethod(n *sitter.Node, c ctx) {
 		default:
 			w.java(ch, c)
 		}
+	}
+	// Interface methods are public unless declared private (Java 9+).
+	if c.owner.Kind == model.KindInterface && !d.Has("private") {
+		d.Modifiers["public"] = true
 	}
 }
 
@@ -332,7 +338,9 @@ func (w *walker) javaField(n *sitter.Node, c ctx) {
 		}
 	}
 	if owner.Kind == model.KindInterface || owner.Kind == model.KindAnnotation {
+		// Interface fields are implicitly public static final.
 		first.Modifiers["static"] = true
+		first.Modifiers["public"] = true
 	}
 	for _, d := range decls[1:] {
 		d.Annotations = first.Annotations

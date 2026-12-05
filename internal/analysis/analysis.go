@@ -101,8 +101,15 @@ type analyzer struct {
 	ktNames   map[string]*model.Decl // ... from live Kotlin code
 	fileNames map[*model.File]map[string]*model.Decl
 
-	extMemo  map[*model.Decl]int // 0 unknown, 1 visiting, 2 no, 3 yes
-	repoMemo map[*model.Decl]int
+	extMemo   map[*model.Decl]int // 0 unknown, 1 visiting, 2 no, 3 yes
+	repoMemo  map[*model.Decl]int
+	superMemo map[*model.Decl]supers
+	subtypes  map[*model.Decl][]*model.Decl // direct in-repo subtypes
+}
+
+type supers struct {
+	internal []*model.Decl
+	external []string
 }
 
 // Run analyses the parsed repository.
@@ -118,16 +125,67 @@ func Run(res *parse.Result, opts Options) *Result {
 		live: map[*model.Decl]Reason{}, refNames: map[string]*model.Decl{},
 		ktNames: map[string]*model.Decl{}, fileNames: map[*model.File]map[string]*model.Decl{},
 		extMemo: map[*model.Decl]int{}, repoMemo: map[*model.Decl]int{},
+		superMemo: map[*model.Decl]supers{}, subtypes: map[*model.Decl][]*model.Decl{},
 	}
 	a.index()
 	a.metaAnnotations()
 	a.roots()
+	a.drain()
+
+	live := make(map[*model.Decl]Reason, len(a.live))
+	for d, r := range a.live {
+		live[d] = r
+	}
+	// Uncertainty propagates: code reachable only from a declaration that is
+	// itself possibly used (medium), or possibly serialised (low), inherits
+	// that confidence. Treat those declarations as soft roots, one level at
+	// a time, and record the level at which everything else became reachable.
+	level := map[*model.Decl]Confidence{}
+	note := map[*model.Decl]string{}
+	for _, lvl := range []Confidence{Medium, Low} {
+		for _, d := range a.decls {
+			if _, ok := a.live[d]; ok {
+				continue
+			}
+			if c, n := a.classify(d); c == lvl {
+				a.mark(d, Reason{Kind: "soft", Detail: n})
+			}
+		}
+		a.drain()
+		for d, r := range a.live {
+			if _, ok := live[d]; ok {
+				continue
+			}
+			if _, ok := level[d]; ok {
+				continue
+			}
+			level[d] = lvl
+			if r.Kind != "soft" {
+				note[d] = "reachable only from " + a.softRoot(d).LocalName()
+			}
+		}
+	}
+	return &Result{Decls: a.decls, Live: live, Findings: a.findings(live, level, note)}
+}
+
+func (a *analyzer) drain() {
 	for len(a.queue) > 0 {
 		d := a.queue[0]
 		a.queue = a.queue[1:]
 		a.process(d)
 	}
-	return &Result{Decls: a.decls, Live: a.live, Findings: a.findings()}
+}
+
+// softRoot follows the reason chain from d back to the soft root it came from.
+func (a *analyzer) softRoot(d *model.Decl) *model.Decl {
+	seen := map[*model.Decl]bool{}
+	for cur := d; cur != nil && !seen[cur]; cur = a.live[cur].From {
+		seen[cur] = true
+		if a.live[cur].Kind == "soft" {
+			return cur
+		}
+	}
+	return d
 }
 
 // ---------------------------------------------------------------------------
@@ -165,6 +223,14 @@ func (a *analyzer) index() {
 					q = f.Package + "." + q
 				}
 				a.topByFQN[q] = append(a.topByFQN[q], d)
+			}
+		}
+	}
+	for _, t := range a.decls {
+		if t.Kind.IsType() {
+			in, _ := a.supertypes(t)
+			for _, s := range in {
+				a.subtypes[s] = append(a.subtypes[s], t)
 			}
 		}
 	}
@@ -438,19 +504,59 @@ func isAccessor(d *model.Decl) bool {
 // supertypes resolves t's declared supertypes to repository types; names
 // with no visible repository type are returned in external.
 func (a *analyzer) supertypes(t *model.Decl) (internal []*model.Decl, external []string) {
+	if s, ok := a.superMemo[t]; ok {
+		return s.internal, s.external
+	}
+	defer func() { a.superMemo[t] = supers{internal, external} }()
 	for _, s := range t.Supertypes {
-		found := false
+		if strings.Contains(s, ".") {
+			if c, ok := a.typesByFQN[s]; ok {
+				internal = append(internal, c)
+			} else {
+				external = append(external, lastSegment(s))
+			}
+			continue
+		}
+		certain := false
 		for _, c := range a.typesByName[s] {
 			if c != t && a.typeVisible(c, t.File) {
 				internal = append(internal, c)
-				found = true
+				// Nested types are matched by name alone; trust the match only
+				// for top-level types (checked against imports) or the same file.
+				certain = certain || c.Owner == nil || c.File == t.File
 			}
 		}
-		if !found {
-			external = append(external, s)
+		if !certain {
+			external = append(external, s) // may also be a library type
 		}
 	}
 	return
+}
+
+func lastSegment(s string) string {
+	if i := strings.LastIndexByte(s, '.'); i >= 0 {
+		return s[i+1:]
+	}
+	return s
+}
+
+// hasLibrarySupertype reports whether t explicitly extends or implements,
+// directly or through repository types, a type defined outside the repository.
+func (a *analyzer) hasLibrarySupertype(t *model.Decl, seen map[*model.Decl]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	in, ext := a.supertypes(t)
+	if len(ext) > 0 {
+		return true
+	}
+	for _, s := range in {
+		if a.hasLibrarySupertype(s, seen) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasExternalAncestor reports whether t inherits from a type defined outside
@@ -520,8 +626,13 @@ func (a *analyzer) process(d *model.Decl) {
 				a.mark(m, why)
 			} else if from, ok := a.referenced(m); ok {
 				a.mark(m, Reason{Kind: "ref", From: from})
+			} else if base := a.liveOverridden(m); base != nil {
+				a.mark(m, Reason{Kind: "override", From: base, Detail: "overrides " + base.LocalName()})
 			}
 		}
+	}
+	if canOverride(d) {
+		a.markOverriders(d.Owner, d, map[*model.Decl]bool{})
 	}
 	for _, r := range d.Refs {
 		a.resolveRef(d.File, r.Name, d)
@@ -535,6 +646,70 @@ func (a *analyzer) process(d *model.Decl) {
 	for _, s := range d.AnnStrs {
 		a.resolveString(d.File, s, d, true)
 	}
+}
+
+// Dynamic dispatch through repository supertypes. A call through a supertype,
+// or a framework/API entry point declared on one, reaches the overriding
+// methods of every live subtype: the RTA rule, with overriding approximated
+// by name and parameter count.
+
+func canOverride(m *model.Decl) bool {
+	return m.Kind == model.KindMethod && m.Owner != nil && !m.Has("static") && !m.IsPrivate()
+}
+
+func overrides(sub, base *model.Decl) bool {
+	if !canOverride(sub) || sub.Name != base.Name || sub.Params != base.Params {
+		return false
+	}
+	// Kotlin requires the modifier; Java's @Override is optional.
+	return sub.File.Lang == model.Java || sub.Has("override")
+}
+
+// markOverriders marks overrides of m in live subtypes of t. Overrides in
+// subtypes that are not live yet are found by liveOverridden when they are.
+func (a *analyzer) markOverriders(t, m *model.Decl, seen map[*model.Decl]bool) {
+	for _, sub := range a.subtypes[t] {
+		if seen[sub] {
+			continue
+		}
+		seen[sub] = true
+		if _, ok := a.live[sub]; ok {
+			for _, mm := range sub.Members {
+				if overrides(mm, m) {
+					a.mark(mm, Reason{Kind: "override", From: m, Detail: "overrides " + m.LocalName()})
+				}
+			}
+		}
+		a.markOverriders(sub, m, seen)
+	}
+}
+
+// liveOverridden returns a live repository method that m overrides, if any.
+func (a *analyzer) liveOverridden(m *model.Decl) *model.Decl {
+	if !canOverride(m) {
+		return nil
+	}
+	seen := map[*model.Decl]bool{}
+	var walk func(t *model.Decl) *model.Decl
+	walk = func(t *model.Decl) *model.Decl {
+		in, _ := a.supertypes(t)
+		for _, s := range in {
+			if seen[s] {
+				continue
+			}
+			seen[s] = true
+			for _, base := range s.Members {
+				if _, live := a.live[base]; live && base.Kind == model.KindMethod && overrides(m, base) {
+					return base
+				}
+			}
+			if b := walk(s); b != nil {
+				return b
+			}
+		}
+		return nil
+	}
+	return walk(m.Owner)
 }
 
 // referenced reports whether live code already used a name denoting m.
@@ -682,20 +857,26 @@ func (a *analyzer) typeVisible(t *model.Decl, f *model.File) bool {
 // ---------------------------------------------------------------------------
 // Findings
 
-func (a *analyzer) findings() []Finding {
+func (a *analyzer) findings(live map[*model.Decl]Reason, level map[*model.Decl]Confidence, notes map[*model.Decl]string) []Finding {
 	var out []Finding
 	for _, d := range a.decls {
-		if _, ok := a.live[d]; ok {
+		if _, ok := live[d]; ok {
 			continue
 		}
 		// Report only the outermost dead declaration: members of a dead type
 		// are implied.
 		if d.Owner != nil {
-			if _, ok := a.live[d.Owner]; !ok {
+			if _, ok := live[d.Owner]; !ok {
 				continue
 			}
 		}
 		c, note := a.classify(d)
+		if l, ok := level[d]; ok && l > c {
+			c = l
+			if n := notes[d]; n != "" {
+				note = n
+			}
+		}
 		out = append(out, Finding{Decl: d, Confidence: c, Note: note})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -740,6 +921,20 @@ func (a *analyzer) classify(d *model.Decl) (Confidence, string) {
 		if !a.r.IsKnown(ann.Name) && !a.inRepoAnns[ann.Name] {
 			return Medium, "annotated with @" + ann.Name + ", which may be used by a framework"
 		}
+		if ann.Name == "SuppressWarnings" || ann.Name == "Suppress" {
+			for _, s := range ann.Strings {
+				if s == "unused" || s == "UnusedDeclaration" || s == "UNUSED_PARAMETER" {
+					return Medium, "explicitly marked as unused-but-kept"
+				}
+			}
+		}
+	}
+	// Java does not require @Override: a method of a type with a library
+	// supertype may implement it (e.g. for a newer library version).
+	if d.Kind == model.KindMethod && d.File.Lang == model.Java && canOverride(d) &&
+		d.Owner.Kind != model.KindInterface && !d.Has("abstract") &&
+		!d.HasAnnotation("Override") && a.hasLibrarySupertype(d.Owner, map[*model.Decl]bool{}) {
+		return Medium, "may override a method of a library supertype"
 	}
 	if d.Kind.IsVariable() || isAccessor(d) {
 		if why, ok := a.isDataLike(d.Owner); ok {

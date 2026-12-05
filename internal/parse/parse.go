@@ -47,7 +47,7 @@ var resourceExts = map[string]bool{
 	".xml": true, ".yml": true, ".yaml": true, ".properties": true,
 	".factories": true, ".imports": true, ".conf": true, ".json": true,
 	".kts": true, ".gradle": true, ".ftl": true, ".html": true, ".jsp": true,
-	".vm": true, ".graphqls": true, ".sql": true,
+	".vm": true, ".graphqls": true, ".sql": true, ".groovy": true,
 }
 
 // Load walks root and parses every Java and Kotlin file found.
@@ -67,6 +67,13 @@ func Load(root string, opts Options) (*Result, error) {
 				return nil
 			}
 			name := d.Name()
+			if inSourceTree(rel) {
+				// Below src/ every directory is a package (or source set).
+				if !opts.IncludeTests && IsTestPath(rel+"/") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if skipDirs[name] {
 				return filepath.SkipDir
 			}
@@ -154,24 +161,49 @@ func parseFile(root, path string, jp, kp *sitter.Parser) *model.File {
 	return f
 }
 
-var testSegment = regexp.MustCompile(`(?i)^(test|tests|testFixtures|[a-z]*Test|[a-z]*Tests)$`)
+// Source sets holding tests or benchmarks: src/test, src/integrationTest,
+// src/testFixtures, src/jmh, ... Case-sensitive so that "latest" is not a test.
+var testSourceSet = regexp.MustCompile(`^(test|tests|testFixtures|it|jmh|[a-z][A-Za-z0-9]*Test|[a-z][A-Za-z0-9]*Tests)$`)
 
-// IsTestPath reports whether a repository-relative path is test code:
-// any path segment like test, tests, integrationTest, testFixtures, ...
-// (e.g. src/test/java, src/integrationTest/kotlin).
+// IsTestPath reports whether a repository-relative path is test code. In the
+// Maven/Gradle layout that is decided by the source set directly below src/
+// (a package named "test", as in org.springframework.test, is production
+// code). Without a src/ directory, a top-level test/ or tests/ counts.
 func IsTestPath(rel string) bool {
 	segs := strings.Split(filepath.ToSlash(rel), "/")
-	for _, s := range segs[:len(segs)-1] {
-		if testSegment.MatchString(s) {
+	segs = segs[:len(segs)-1]
+	for i, s := range segs {
+		if s == "src" {
+			return i+1 < len(segs) && testSourceSet.MatchString(segs[i+1])
+		}
+	}
+	for _, s := range segs {
+		if s == "test" || s == "tests" {
 			return true
 		}
 	}
 	return false
 }
 
+// isUnderBuildDir reports whether rel is inside a build output directory
+// (module/build, module/target). Directories below src/ are packages, so
+// org/example/build is not a build directory.
 func isUnderBuildDir(rel string) bool {
 	for _, s := range strings.Split(filepath.ToSlash(rel), "/") {
-		if s == "build" || s == "target" {
+		switch s {
+		case "src":
+			return false
+		case "build", "target":
+			return true
+		}
+	}
+	return false
+}
+
+// inSourceTree reports whether rel is below a src/ directory.
+func inSourceTree(rel string) bool {
+	for _, s := range strings.Split(filepath.ToSlash(rel), "/") {
+		if s == "src" {
 			return true
 		}
 	}
@@ -194,7 +226,7 @@ var generatedMarkers = [][]byte{
 }
 
 func isGenerated(rel string, src []byte) bool {
-	if isUnderBuildDir(rel) || strings.Contains(rel, "/generated/") {
+	if isUnderBuildDir(rel) {
 		return true
 	}
 	head := src
@@ -249,6 +281,9 @@ type ctx struct {
 	target *model.Decl // declaration that receives references; nil = file root
 	inBody bool        // inside executable code: nested declarations are local
 	inAnn  bool        // inside an annotation
+	// noStrings is set inside annotations whose string arguments are not
+	// names (@SuppressWarnings("unused") must not reference a member "unused").
+	noStrings bool
 	// companion is set inside a Kotlin companion object body: its members
 	// are attributed to the enclosing type and treated as static.
 	companion bool
@@ -295,8 +330,16 @@ func (w *walker) addQual(c ctx, n *sitter.Node) {
 	}
 }
 
+// Annotations whose string arguments are free text or tool directives.
+var textAnnotations = map[string]bool{
+	"SuppressWarnings": true, "Suppress": true, "Deprecated": true, "DisplayName": true,
+	"Description": true, "Schema": true, "Operation": true, "ApiOperation": true,
+	"ApiModelProperty": true, "Parameter": true, "Tag": true, "Disabled": true,
+	"Ignore": true, "Language": true, "ReplaceWith": true, "OptIn": true,
+}
+
 func (w *walker) addStr(c ctx, s string) {
-	if s == "" {
+	if s == "" || c.noStrings {
 		return
 	}
 	switch {

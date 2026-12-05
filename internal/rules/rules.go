@@ -138,6 +138,10 @@ func Default() *Rules {
 			"Container", "ServiceConnection", "Given", "When", "Then", "And", "But",
 			"Benchmark", "Setup", "TearDown", "ParameterType", "DataTableType",
 			"ArchTest", "Property", "Provide", "Example",
+			// Gradle task and extension properties (buildSrc, plugins)
+			"TaskAction", "Input", "InputFile", "InputFiles", "InputDirectory", "OutputFile",
+			"OutputFiles", "OutputDirectory", "OutputDirectories", "Classpath",
+			"CompileClasspath", "Nested", "Console", "LocalState", "Destroys", "OptionValues",
 			// Android, event buses, picocli & misc
 			"OnLifecycleEvent", "Subscribe", "JavascriptInterface", "OnEvent", "Keep",
 			"UsedByReflection", "VisibleForReflection", "Command", "Option", "Parameters",
@@ -237,6 +241,10 @@ func Default() *Rules {
 			"DisabledIfEnvironmentVariable", "EnabledIfSystemProperty", "DisabledIfSystemProperty",
 			"Execution", "ResourceLock", "Isolated", "MockitoSettings", "Sql", "Category",
 			"FixMethodOrder", "WireMockTest", "AutoClose",
+			// Gradle metadata
+			"PathSensitive", "IgnoreEmptyDirectories", "NormalizeLineEndings", "Optional",
+			"SkipWhenEmpty", "Incremental", "CacheableTask", "DisableCachingByDefault",
+			"UntrackedTask", "CacheableTransform", "ReplacedBy", "ToBeReplacedByLazyProperty",
 		),
 		NeutralPrefixes: []string{"Conditional", "Enable", "AutoConfigure", "Json", "Disabled", "Enabled"},
 		RepositorySupertypes: set(

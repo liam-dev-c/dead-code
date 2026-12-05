@@ -11,6 +11,7 @@ public class Main {
         s.area();
         k.ShapesKt.render(new Square());
         x.y.Unrelated.call(Recursive.class);
+        new Q();
     }
 }
 
@@ -35,4 +36,9 @@ class Square implements Shape {
 
 class Recursive {
     void loop() { loop(); } // dead
+}
+
+class Q implements java.util.function.Supplier<String> {
+    @Override
+    public String get() { return ""; }
 }
