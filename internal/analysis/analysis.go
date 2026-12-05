@@ -386,6 +386,11 @@ func (a *analyzer) rootReason(d *model.Decl) (Reason, bool) {
 	if a.opts.Keep != nil && a.opts.Keep.MatchString(d.FQN()) {
 		return Reason{Kind: "root", Detail: "matches -keep"}, true
 	}
+	if strings.HasSuffix(d.File.Path, ".aj") {
+		// AspectJ aspects are woven into other code, not called. Their syntax
+		// is parsed approximately (as Java), so treat everything as a root.
+		return Reason{Kind: "root", Detail: "AspectJ source"}, true
+	}
 	if d.Kind.IsType() {
 		for _, ann := range d.Annotations {
 			if a.r.RootTypes[ann.Name] {

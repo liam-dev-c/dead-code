@@ -87,7 +87,7 @@ func Load(root string, opts Options) (*Result, error) {
 		}
 		inBuild := isUnderBuildDir(rel)
 		switch ext := filepath.Ext(path); {
-		case ext == ".java" || ext == ".kt":
+		case ext == ".java" || ext == ".kt" || ext == ".aj":
 			if inBuild && !strings.Contains(filepath.ToSlash(rel), "/generated") {
 				return nil
 			}
