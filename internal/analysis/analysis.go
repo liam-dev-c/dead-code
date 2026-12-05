@@ -90,8 +90,9 @@ type analyzer struct {
 	decls       []*model.Decl
 	typesByName map[string][]*model.Decl
 	typesByFQN  map[string]*model.Decl
-	topByFQN    map[string][]*model.Decl // Kotlin top-level members: pkg.name and pkg.FileKt.name
-	alias       map[string][]aliasEntry  // member reference name -> members it may denote
+	topByFQN    map[string][]*model.Decl  // Kotlin top-level members: pkg.name and pkg.FileKt.name
+	alias       map[string][]aliasEntry   // reference name -> non-private members it may denote
+	privAlias   map[fileName][]aliasEntry // (file, reference name) -> private members
 	inRepoAnns  map[string]bool
 	importAlias map[*model.File]map[string]model.Import
 
@@ -105,6 +106,22 @@ type analyzer struct {
 	repoMemo  map[*model.Decl]int
 	superMemo map[*model.Decl]supers
 	subtypes  map[*model.Decl][]*model.Decl // direct in-repo subtypes
+
+	// A name used from a given file resolves the same way every time:
+	// remember which (file, name) pairs were already resolved.
+	doneRefs map[fileName]bool
+	// Non-private members are resolved once per name and language.
+	doneNames map[langName]bool
+}
+
+type fileName struct {
+	f    *model.File
+	name string
+}
+
+type langName struct {
+	kotlin bool
+	name   string
 }
 
 type supers struct {
@@ -121,11 +138,13 @@ func Run(res *parse.Result, opts Options) *Result {
 		opts: opts, r: opts.Rules, files: res.Files, res: res,
 		typesByName: map[string][]*model.Decl{}, typesByFQN: map[string]*model.Decl{},
 		topByFQN: map[string][]*model.Decl{}, alias: map[string][]aliasEntry{},
+		privAlias:  map[fileName][]aliasEntry{},
 		inRepoAnns: map[string]bool{}, importAlias: map[*model.File]map[string]model.Import{},
 		live: map[*model.Decl]Reason{}, refNames: map[string]*model.Decl{},
 		ktNames: map[string]*model.Decl{}, fileNames: map[*model.File]map[string]*model.Decl{},
 		extMemo: map[*model.Decl]int{}, repoMemo: map[*model.Decl]int{},
 		superMemo: map[*model.Decl]supers{}, subtypes: map[*model.Decl][]*model.Decl{},
+		doneRefs: map[fileName]bool{}, doneNames: map[langName]bool{},
 	}
 	a.index()
 	a.metaAnnotations()
@@ -213,7 +232,12 @@ func (a *analyzer) index() {
 				continue
 			}
 			for _, e := range memberAliases(d) {
-				a.alias[e.name] = append(a.alias[e.name], aliasEntry{d, e.kotlinOnly})
+				if d.IsPrivate() {
+					k := fileName{f, e.name}
+					a.privAlias[k] = append(a.privAlias[k], aliasEntry{d, e.kotlinOnly})
+				} else {
+					a.alias[e.name] = append(a.alias[e.name], aliasEntry{d, e.kotlinOnly})
+				}
 			}
 			if d.Owner == nil {
 				a.topByFQN[d.FQN()] = append(a.topByFQN[d.FQN()], d)
@@ -738,6 +762,11 @@ func (a *analyzer) referenced(m *model.Decl) (*model.Decl, bool) {
 }
 
 func (a *analyzer) resolveRef(f *model.File, name string, from *model.Decl) {
+	k := fileName{f, name}
+	if a.doneRefs[k] {
+		return // a name used from a file always resolves the same way
+	}
+	a.doneRefs[k] = true
 	why := Reason{Kind: "ref", From: from}
 	if from == nil {
 		why = Reason{Kind: "root", Detail: "file-level reference in " + f.Rel}
@@ -760,36 +789,44 @@ func (a *analyzer) resolveRef(f *model.File, name string, from *model.Decl) {
 }
 
 func (a *analyzer) useMemberName(f *model.File, name string, from *model.Decl, why Reason) {
-	if _, ok := a.refNames[name]; !ok {
-		a.refNames[name] = from
-	}
-	if f.Lang == model.Kotlin {
-		if _, ok := a.ktNames[name]; !ok {
-			a.ktNames[name] = from
-		}
-	}
 	fn := a.fileNames[f]
 	if fn == nil {
 		fn = map[string]*model.Decl{}
 		a.fileNames[f] = fn
 	}
-	if _, ok := fn[name]; !ok {
-		fn[name] = from
+	if _, ok := fn[name]; ok {
+		return // already resolved from this file
 	}
-	for _, e := range a.alias[name] {
+	fn[name] = from
+	if _, ok := a.refNames[name]; !ok {
+		a.refNames[name] = from
+	}
+	kotlin := f.Lang == model.Kotlin
+	if kotlin {
+		if _, ok := a.ktNames[name]; !ok {
+			a.ktNames[name] = from
+		}
+	}
+	a.useCandidates(a.privAlias[fileName{f, name}], kotlin, why)
+	if k := (langName{kotlin, name}); !a.doneNames[k] {
+		a.doneNames[k] = true
+		a.useCandidates(a.alias[name], kotlin, why)
+	}
+}
+
+// useCandidates marks the members a used name may denote. Members whose
+// owner is not live yet are picked up by referenced() when it becomes live.
+func (a *analyzer) useCandidates(es []aliasEntry, kotlin bool, why Reason) {
+	for _, e := range es {
+		if e.kotlinOnly && !kotlin {
+			continue
+		}
 		m := e.decl
-		if e.kotlinOnly && f.Lang != model.Kotlin {
-			continue
-		}
-		if m.IsPrivate() && m.File != f {
-			continue
-		}
 		if m.Owner == nil {
 			a.mark(m, why)
 		} else if _, ok := a.live[m.Owner]; ok {
 			a.mark(m, why)
 		}
-		// otherwise: deferred until the owner becomes live (see process)
 	}
 }
 

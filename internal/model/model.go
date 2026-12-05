@@ -79,6 +79,8 @@ type Decl struct {
 	AnnStrs   []string // string literals inside annotations
 
 	Members []*Decl // for types: directly contained declarations
+
+	fqn string // cached FQN
 }
 
 func (d *Decl) Has(mod string) bool { return d.Modifiers[mod] }
@@ -115,11 +117,15 @@ func (d *Decl) LocalName() string {
 }
 
 // FQN is the fully-qualified name, e.g. com.example.Outer.Inner.method.
+// It is computed once; call it only after parsing has finished.
 func (d *Decl) FQN() string {
-	if d.File.Package == "" {
-		return d.LocalName()
+	if d.fqn == "" {
+		d.fqn = d.LocalName()
+		if d.File.Package != "" {
+			d.fqn = d.File.Package + "." + d.fqn
+		}
 	}
-	return d.File.Package + "." + d.LocalName()
+	return d.fqn
 }
 
 // Import is an import declaration.
