@@ -379,6 +379,8 @@ var textAnnotations = map[string]bool{
 	"Description": true, "Schema": true, "Operation": true, "ApiOperation": true,
 	"ApiModelProperty": true, "Parameter": true, "Tag": true, "Disabled": true,
 	"Ignore": true, "Language": true, "ReplaceWith": true, "OptIn": true,
+	// Spring profile names are not code references.
+	"Profile": true, "ActiveProfiles": true, "IfProfileValue": true,
 }
 
 func (w *walker) addStr(c ctx, s string) {
