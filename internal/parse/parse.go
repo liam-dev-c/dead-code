@@ -162,24 +162,71 @@ func parseFile(root, path string, jp, kp *sitter.Parser) *model.File {
 	return f
 }
 
-// Source sets holding tests or benchmarks: src/test, src/integrationTest,
-// src/testFixtures, src/jmh, ... Case-sensitive so that "latest" is not a test.
-var testSourceSet = regexp.MustCompile(`^(test|tests|testFixtures|it|jmh|[a-z][A-Za-z0-9]*Test|[a-z][A-Za-z0-9]*Tests)$`)
+// Source sets holding production code. Checked-in generated sources
+// (src/generated/java) are production code too, but are marked generated.
+var prodSourceSets = map[string]bool{"main": true, "generated": true}
 
-// IsTestPath reports whether a repository-relative path is test code. In the
-// Maven/Gradle layout that is decided by the source set directly below src/
-// (a package named "test", as in org.springframework.test, is production
-// code). Without a src/ directory, a top-level test/ or tests/ counts.
-func IsTestPath(rel string) bool {
+// Directories that follow a source set in the Maven/Gradle layout.
+var langDirs = map[string]bool{
+	"java": true, "kotlin": true, "resources": true, "groovy": true, "scala": true, "aspect": true,
+}
+
+// sourceSet returns the source set of a Maven/Gradle path such as
+// mod/src/<set>/java/..., or false if rel does not follow that layout (for
+// example an Ant-style src/com/x/Foo.java).
+func sourceSet(rel string) (string, bool) {
 	segs := strings.Split(filepath.ToSlash(rel), "/")
-	segs = segs[:len(segs)-1]
 	for i, s := range segs {
 		if s == "src" {
-			return i+1 < len(segs) && testSourceSet.MatchString(segs[i+1])
+			if i+2 < len(segs) && langDirs[segs[i+2]] {
+				return segs[i+1], true
+			}
+			return "", false
 		}
 	}
-	for _, s := range segs {
-		if s == "test" || s == "tests" {
+	return "", false
+}
+
+// IsTestPath reports whether a repository-relative path is outside production
+// code:
+//
+//   - in the Maven/Gradle layout (mod/src/<set>/java/...), any source set
+//     other than main and generated: test, integrationTest, jmh, docs, ...;
+//   - any directory above src/ (or anywhere, outside that layout) whose name
+//     contains a word such as test, integration, it or e2e: integration-tests/,
+//     test-utils/, e2eTests/, and build/generated/.../test.
+//
+// Words are split on punctuation and camelCase, so latest/ and contest/ are
+// production. Package directories below src/<set>/ never count, so
+// org/springframework/test inside main is production.
+func IsTestPath(rel string) bool {
+	if set, ok := sourceSet(rel); ok && !prodSourceSets[set] {
+		return true
+	}
+	segs := strings.Split(filepath.ToSlash(rel), "/")
+	for _, s := range segs[:len(segs)-1] {
+		if s == "src" {
+			break
+		}
+		if testLike(s) {
+			return true
+		}
+	}
+	return false
+}
+
+var testWords = map[string]bool{
+	"test": true, "tests": true, "testing": true, "integration": true, "it": true,
+	"e2e": true, "testfixtures": true, "fixtures": true,
+}
+
+var wordBoundary = regexp.MustCompile(`[^A-Za-z0-9]+|([a-z0-9])([A-Z])`)
+
+// testLike reports whether a directory name contains a test word:
+// integration-tests, testUtils, e2e, it.
+func testLike(name string) bool {
+	for _, w := range strings.Fields(wordBoundary.ReplaceAllString(name, "$1 $2")) {
+		if testWords[strings.ToLower(w)] {
 			return true
 		}
 	}
@@ -226,7 +273,7 @@ var generatedMarkers = [][]byte{
 }
 
 func isGenerated(rel string, src []byte) bool {
-	if isUnderBuildDir(rel) {
+	if set, _ := sourceSet(rel); set == "generated" || isUnderBuildDir(rel) {
 		return true
 	}
 	head := src
