@@ -100,11 +100,13 @@ type analyzer struct {
 	memberImps  map[*model.File]*memberImports
 	textNames   map[string]string // words in strings of unknown annotations -> annotation
 
-	live      map[*model.Decl]Reason
-	queue     []*model.Decl
-	refNames  map[string]*model.Decl // member names referenced from live Java/Kotlin code
-	ktNames   map[string]*model.Decl // ... from live Kotlin code
-	fileNames map[*model.File]map[string]*model.Decl
+	live  map[*model.Decl]Reason
+	queue []*model.Decl
+	// Member names used by live code, with the argument counts they were
+	// called with (-1 for non-call uses) and the first declaration to use them.
+	refNames  map[string]uses
+	ktNames   map[string]*model.Decl // names used from Kotlin, which may be Java getters
+	fileNames map[*model.File]map[string]uses
 
 	extMemo   map[*model.Decl]int // 0 unknown, 1 visiting, 2 no, 3 yes
 	repoMemo  map[*model.Decl]int
@@ -128,6 +130,36 @@ type fileName struct {
 type langName struct {
 	kotlin bool
 	name   string
+	args   int
+}
+
+type uses map[int]*model.Decl
+
+// first returns a use that a call to m could be: an unknown-arity use, or a
+// call with an argument count m accepts.
+func (u uses) first(m *model.Decl) (*model.Decl, bool) {
+	if from, ok := u[-1]; ok {
+		return from, true
+	}
+	args := make([]int, 0, len(u))
+	for n := range u {
+		args = append(args, n)
+	}
+	sort.Ints(args)
+	for _, n := range args {
+		if m.AcceptsArgs(n) {
+			return u[n], true
+		}
+	}
+	return nil, false
+}
+
+func (u uses) add(args int, from *model.Decl) bool {
+	if _, ok := u[args]; ok {
+		return false
+	}
+	u[args] = from
+	return true
 }
 
 // memberImports are a file's imports of members (Java `import static`,
@@ -159,8 +191,8 @@ func Run(res *parse.Result, opts Options) *Result {
 		privAlias:  map[fileName][]aliasEntry{},
 		inRepoAnns: map[string]bool{}, importAlias: map[*model.File]map[string]model.Import{},
 		memberImps: map[*model.File]*memberImports{}, textNames: map[string]string{},
-		live: map[*model.Decl]Reason{}, refNames: map[string]*model.Decl{},
-		ktNames: map[string]*model.Decl{}, fileNames: map[*model.File]map[string]*model.Decl{},
+		live: map[*model.Decl]Reason{}, refNames: map[string]uses{},
+		ktNames: map[string]*model.Decl{}, fileNames: map[*model.File]map[string]uses{},
 		extMemo: map[*model.Decl]int{}, repoMemo: map[*model.Decl]int{},
 		superMemo: map[*model.Decl]supers{}, subtypes: map[*model.Decl][]*model.Decl{},
 		libAnc: map[*model.Decl][]string{}, learned: map[libMethod]bool{},
@@ -825,63 +857,75 @@ func (a *analyzer) overridden(m *model.Decl, onlyLive bool) *model.Decl {
 	return walk(m.Owner)
 }
 
-// referenced reports whether live code already used a name denoting m.
+// referenced reports whether live code already used a name denoting m, in a
+// call m could accept.
 func (a *analyzer) referenced(m *model.Decl) (*model.Decl, bool) {
 	for _, al := range memberAliases(m) {
-		if m.IsPrivate() {
-			if from, ok := a.fileNames[m.File][al.name]; ok && (!al.kotlinOnly || m.File.Lang == model.Kotlin) {
+		if al.kotlinOnly {
+			// Kotlin property syntax for a Java getter: arity does not apply.
+			if m.IsPrivate() {
+				if from, ok := a.fileNames[m.File][al.name][-1]; ok && m.File.Lang == model.Kotlin {
+					return from, true
+				}
+			} else if from, ok := a.ktNames[al.name]; ok {
 				return from, true
 			}
 			continue
 		}
-		names := a.refNames
-		if al.kotlinOnly {
-			names = a.ktNames
+		u := a.refNames[al.name]
+		if m.IsPrivate() {
+			u = a.fileNames[m.File][al.name]
 		}
-		if from, ok := names[al.name]; ok {
+		if from, ok := u.first(m); ok {
 			return from, true
 		}
 	}
 	return nil, false
 }
 
-func (a *analyzer) resolveRef(f *model.File, name string, from *model.Decl) {
-	k := fileName{f, name}
-	if a.doneRefs[k] {
-		return // a name used from a file always resolves the same way
-	}
-	a.doneRefs[k] = true
+func (a *analyzer) resolveRef(f *model.File, r model.Ref, from *model.Decl) {
 	why := Reason{Kind: "ref", From: from}
 	if from == nil {
 		why = Reason{Kind: "root", Detail: "file-level reference in " + f.Rel}
 	}
+	name := r.Name
 	if imp, ok := a.importAlias[f][name]; ok {
-		if t, ok := a.typesByFQN[imp.Path]; ok {
-			a.mark(t, why)
-		}
-		for _, d := range a.topByFQN[imp.Path] {
-			a.mark(d, why)
-		}
 		name = imp.Last()
 	}
-	for _, t := range a.typesByName[name] {
-		if a.typeVisible(t, f) {
-			a.mark(t, why)
+	if k := (fileName{f, r.Name}); !a.doneRefs[k] {
+		// Type resolution does not depend on arity: do it once per file.
+		a.doneRefs[k] = true
+		if imp, ok := a.importAlias[f][r.Name]; ok {
+			if t, ok := a.typesByFQN[imp.Path]; ok {
+				a.mark(t, why)
+			}
+			for _, d := range a.topByFQN[imp.Path] {
+				a.mark(d, why)
+			}
+		}
+		for _, t := range a.typesByName[name] {
+			if a.typeVisible(t, f) {
+				a.mark(t, why)
+			}
 		}
 	}
-	a.useMemberName(f, name, from, why)
+	a.useMemberName(f, name, r.Args, from, why)
 }
 
-func (a *analyzer) useMemberName(f *model.File, name string, from *model.Decl, why Reason) {
+// useMemberName records a use of a member name from file f, as a call with
+// args arguments (or -1), and marks the members it may denote.
+func (a *analyzer) useMemberName(f *model.File, name string, args int, from *model.Decl, why Reason) {
 	fn := a.fileNames[f]
 	if fn == nil {
-		fn = map[string]*model.Decl{}
+		fn = map[string]uses{}
 		a.fileNames[f] = fn
 	}
-	if _, ok := fn[name]; ok {
+	if fn[name] == nil {
+		fn[name] = uses{}
+	}
+	if !fn[name].add(args, from) {
 		return
 	}
-	fn[name] = from
 	if mi := a.memberImps[f]; mi != nil {
 		for _, t := range mi.explicit[name] {
 			a.mark(t, why)
@@ -892,19 +936,20 @@ func (a *analyzer) useMemberName(f *model.File, name string, from *model.Decl, w
 			}
 		}
 	}
-	if _, ok := a.refNames[name]; !ok {
-		a.refNames[name] = from
+	if a.refNames[name] == nil {
+		a.refNames[name] = uses{}
 	}
+	a.refNames[name].add(args, from)
 	kotlin := f.Lang == model.Kotlin
-	if kotlin {
+	if kotlin && args < 0 {
 		if _, ok := a.ktNames[name]; !ok {
 			a.ktNames[name] = from
 		}
 	}
-	a.useCandidates(a.privAlias[fileName{f, name}], kotlin, why)
-	if k := (langName{kotlin, name}); !a.doneNames[k] {
+	a.useCandidates(a.privAlias[fileName{f, name}], kotlin, args, why)
+	if k := (langName{kotlin, name, args}); !a.doneNames[k] {
 		a.doneNames[k] = true
-		a.useCandidates(a.alias[name], kotlin, why)
+		a.useCandidates(a.alias[name], kotlin, args, why)
 	}
 }
 
@@ -921,9 +966,12 @@ func hasMember(t *model.Decl, name string) bool {
 
 // useCandidates marks the members a used name may denote. Members whose
 // owner is not live yet are picked up by referenced() when it becomes live.
-func (a *analyzer) useCandidates(es []aliasEntry, kotlin bool, why Reason) {
+func (a *analyzer) useCandidates(es []aliasEntry, kotlin bool, args int, why Reason) {
 	for _, e := range es {
-		if e.kotlinOnly && !kotlin {
+		if e.kotlinOnly && (!kotlin || args >= 0) {
+			continue
+		}
+		if !e.kotlinOnly && !e.decl.AcceptsArgs(args) {
 			continue
 		}
 		m := e.decl
@@ -968,7 +1016,7 @@ func (a *analyzer) resolveString(f *model.File, s string, from *model.Decl, inAn
 			a.mark(t, why)
 		}
 		if plainIdent.MatchString(s) {
-			a.useMemberName(f, s, from, why)
+			a.useMemberName(f, s, -1, from, why)
 		}
 		return
 	}
@@ -978,7 +1026,7 @@ func (a *analyzer) resolveString(f *model.File, s string, from *model.Decl, inAn
 		}
 		// "com.x.Foo#method" / "@bean.method(#arg)": every segment may be a member.
 		for _, part := range strings.Split(tok, ".") {
-			a.useMemberName(f, part, from, why)
+			a.useMemberName(f, part, -1, from, why)
 		}
 	}
 }

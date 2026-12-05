@@ -239,6 +239,14 @@ Starting from the roots, everything a live declaration uses becomes live:
   live when its name is used by live code **and** its owning type is live. A
   live member also makes its owner live. Private members only match uses in
   the same file.
+- **Overloads are matched by argument count.** A call `log(msg, 1)` reaches
+  only the `log` methods that accept two arguments. Java varargs accept their
+  fixed parameters or more, and Kotlin parameters with defaults may be
+  omitted. A trailing Kotlin lambda counts as an argument. Uses that are not
+  calls (method references such as `this::log`, string references, Kotlin
+  property syntax for a getter) match every overload. If the grammar can't
+  parse a parameter list (for example `String @Nullable ... args`), the
+  method accepts any number of arguments.
 - **Dispatch (RTA).** A live method makes the matching overrides (same name
   and parameter count) in live subtypes live. This covers calls through an
   interface, and entry points declared on an interface, as in API-first
@@ -299,15 +307,15 @@ downgraded rather than reported at `high`.
 
 The price is **false negatives**. Members are matched by name, so a dead
 `Foo.create()` stays alive if any other live class has a `create()` that is
-called. The same goes for overloads, and for modules that do not depend on
-each other.
+called. Overloads are told apart only by argument count, not by types. The
+same goes for modules that do not depend on each other.
 
 Measured on [spring-framework](https://github.com/spring-projects/spring-framework)
 (9.7k files, 1.5M lines, `-library`):
 
 | | |
 |---|---|
-| High-confidence findings in shipped modules | 17 (1 class, 15 methods, 1 field). About 10 were checked by hand and all were real. |
+| High-confidence findings in shipped modules | 21 (1 class, 19 methods, 1 field). About 10 were checked by hand and all were real, as were the 5 overloads that argument-count matching added. |
 | Live methods | 41,936 |
 | ...kept alive only by a name reference | 8,918 |
 | ...whose name is shared with unrelated live methods | 5,336 (60%). This is an upper bound on misses from name matching. |
@@ -324,9 +332,8 @@ MB with `-test`. Both scale roughly linearly with code size.
 
 ## Limitations
 
-- Name-based member resolution (see [Accuracy](#accuracy)). Planned
-  improvements: match by argument count, and use the receiver type where it
-  is visible.
+- Name- and arity-based member resolution (see [Accuracy](#accuracy)).
+  Planned improvement: use the receiver type where it is visible.
 - No module graph: the tree below `dir` is one program.
 - Only Java, Kotlin and (approximately) AspectJ are parsed. Groovy, Scala and
   other JVM sources are only scanned for fully-qualified names, so methods

@@ -80,7 +80,7 @@ func (w *walker) kotlin(n *sitter.Node, c ctx) {
 	case "type_alias":
 		c.target = nil // type aliases are treated as roots
 	case "simple_identifier", "type_identifier":
-		w.addRef(c, w.text(n), n)
+		w.addRef(c, w.text(n), -1)
 		return
 	case "navigation_expression", "user_type":
 		w.addQual(c, n)
@@ -97,6 +97,9 @@ func (w *walker) kotlin(n *sitter.Node, c ctx) {
 		return
 	case "annotation":
 		w.kotlinAnnotation(n, c) // on a parameter or nested in an annotation
+		return
+	case "call_expression":
+		w.kotlinCall(n, 0, c)
 		return
 	case "value_argument":
 		// Named argument `name = value`: inside an annotation, name is the
@@ -121,6 +124,52 @@ func (w *walker) kotlinChildren(n *sitter.Node, c ctx) {
 		}
 		w.kotlin(ch, c)
 	}
+}
+
+// kotlinCall records the callee of a call with its argument count. A trailing
+// lambda after parentheses, f(1) { ... }, parses as a second call wrapped around
+// f(1); extra carries the lambda down to the call it belongs to.
+func (w *walker) kotlinCall(n *sitter.Node, extra int, c ctx) {
+	ch := children(n)
+	if len(ch) != 2 || ch[1].Type() != "call_suffix" {
+		w.kotlinChildren(n, c)
+		return
+	}
+	callee, suffix := ch[0], ch[1]
+	valueArgs := firstChildOfType(suffix, "value_arguments")
+	lambda := firstChildOfType(suffix, "annotated_lambda") != nil
+	if callee.Type() == "call_expression" && valueArgs == nil && lambda {
+		w.kotlinCall(callee, extra+1, c)
+		w.kotlinChildren(suffix, c)
+		return
+	}
+	args := extra
+	if valueArgs != nil {
+		args += len(childrenOfType(valueArgs, "value_argument"))
+	}
+	if lambda {
+		args++
+	}
+	switch callee.Type() {
+	case "simple_identifier":
+		w.addRef(c, w.text(callee), args)
+	case "navigation_expression":
+		parts := children(callee)
+		last := parts[len(parts)-1]
+		id := firstChildOfType(last, "simple_identifier")
+		if last.Type() != "navigation_suffix" || id == nil {
+			w.kotlin(callee, c)
+			break
+		}
+		w.addQual(c, callee)
+		for _, p := range parts[:len(parts)-1] {
+			w.kotlin(p, c)
+		}
+		w.addRef(c, w.text(id), args)
+	default:
+		w.kotlin(callee, c)
+	}
+	w.kotlinChildren(suffix, c)
 }
 
 func (w *walker) kotlinImport(n *sitter.Node) {
@@ -338,20 +387,38 @@ func (w *walker) kotlinFunction(n *sitter.Node, c ctx) {
 		case ch.Type() == "modifiers":
 			d.Annotations = append(d.Annotations, w.kotlinModifiers(ch, c, d)...)
 		case ch.Type() == "function_value_parameters":
+			// Children are [parameter_modifiers] parameter [= default], ...
+			if ch.HasError() {
+				d.Varargs = true // unreliable count: accept any number of arguments
+			}
+			vararg, required := false, false
 			for _, p := range children(ch) {
-				if p.Type() != "parameter" {
-					if p.Type() == "parameter_modifiers" {
-						for _, a := range children(p) {
-							if a.Type() == "annotation" {
-								d.ParamAnnotations = append(d.ParamAnnotations, w.kotlinAnnotation(a, c).Name)
-							}
+				switch p.Type() {
+				case "parameter_modifiers":
+					for _, a := range children(p) {
+						switch {
+						case a.Type() == "annotation":
+							d.ParamAnnotations = append(d.ParamAnnotations, w.kotlinAnnotation(a, c).Name)
+						case w.text(a) == "vararg":
+							vararg = true
 						}
-						continue
 					}
-					w.kotlin(p, c)
 					continue
+				case "parameter":
+					d.Params++
+					if vararg {
+						d.Varargs = true
+					} else {
+						d.MinParams++
+						required = true
+					}
+					vararg = false
+				case "=":
+					if required {
+						d.MinParams-- // the preceding parameter has a default
+						required = false
+					}
 				}
-				d.Params++
 				w.kotlin(p, c)
 			}
 		case ch.Type() == "function_body":

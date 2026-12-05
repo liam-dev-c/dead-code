@@ -351,11 +351,13 @@ func (w *walker) newDecl(kind model.Kind, name string, n *sitter.Node, c ctx) *m
 	return d
 }
 
-func (w *walker) addRef(c ctx, name string, n *sitter.Node) {
+// addRef records a use of name; args is the argument count of a call, or -1.
+func (w *walker) addRef(c ctx, name string, args int) {
+	r := model.Ref{Name: name, Args: args}
 	if c.target == nil {
-		w.f.TopRefs = append(w.f.TopRefs, name)
+		w.f.TopRefs = append(w.f.TopRefs, r)
 	} else {
-		c.target.Refs = append(c.target.Refs, name)
+		c.target.Refs = append(c.target.Refs, r)
 	}
 }
 
@@ -393,6 +395,31 @@ func children(n *sitter.Node) []*sitter.Node {
 		out = append(out, n.Child(i))
 	}
 	return out
+}
+
+func childrenOfType(n *sitter.Node, typ string) []*sitter.Node {
+	var out []*sitter.Node
+	for i := 0; i < int(n.ChildCount()); i++ {
+		if c := n.Child(i); c.Type() == typ {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// namedChildCount counts the arguments in an argument list, ignoring
+// punctuation and comments.
+func namedChildCount(n *sitter.Node) int {
+	if n == nil {
+		return 0
+	}
+	count := 0
+	for i := 0; i < int(n.NamedChildCount()); i++ {
+		if t := n.NamedChild(i).Type(); t != "line_comment" && t != "block_comment" {
+			count++
+		}
+	}
+	return count
 }
 
 func firstChildOfType(n *sitter.Node, types ...string) *sitter.Node {

@@ -47,6 +47,23 @@ type Annotation struct {
 	Strings []string // string literal arguments
 }
 
+// Ref is a use of a simple name. Args is the argument count when the use is a
+// call, foo(a, b) giving 2, and -1 otherwise (field access, method reference,
+// type name), which can denote a member of any arity.
+type Ref struct {
+	Name string
+	Args int
+}
+
+// AcceptsArgs reports whether a call with n arguments can reach method d.
+// Other declarations, and unknown counts (n < 0), always match.
+func (d *Decl) AcceptsArgs(n int) bool {
+	if n < 0 || (d.Kind != KindMethod && d.Kind != KindFunction) {
+		return true
+	}
+	return n >= d.MinParams && (n <= d.Params || d.Varargs)
+}
+
 // AnnString is a string literal inside an annotation argument.
 type AnnString struct {
 	Annotation string // simple name of the innermost enclosing annotation
@@ -69,10 +86,15 @@ type Decl struct {
 	ParamAnnotations []string
 	Modifiers        map[string]bool
 	Supertypes       []string // as written, without type arguments: Base, a.b.Iface
-	Params           int
-	CtorParam        bool // Kotlin property declared in a primary constructor
+	// Params is the number of declared parameters; MinParams the fewest
+	// arguments a call may pass (Kotlin defaults, varargs). A call with n
+	// arguments can reach the method if MinParams <= n and (n <= Params or
+	// Varargs).
+	Params, MinParams int
+	Varargs           bool
+	CtorParam         bool // Kotlin property declared in a primary constructor
 
-	Refs      []string // simple names used by this declaration
+	Refs      []Ref
 	Qualified []string // dotted names used by this declaration, e.g. a.b.C
 	Strings   []string // string literals outside annotations
 	AnnStrs   []AnnString
@@ -145,7 +167,7 @@ type File struct {
 	Decls   []*Decl // every declaration in the file, in source order
 	// TopRefs, TopQual and TopStr are uses outside any Decl (file
 	// annotations, Kotlin type aliases). They are treated as roots.
-	TopRefs   []string
+	TopRefs   []Ref
 	TopQual   []string
 	TopStr    []string
 	Test      bool

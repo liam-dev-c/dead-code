@@ -87,7 +87,7 @@ func (w *walker) java(n *sitter.Node, c ctx) {
 		w.javaChildren(n, c)
 		return
 	case "identifier", "type_identifier":
-		w.addRef(c, w.text(n), n)
+		w.addRef(c, w.text(n), -1)
 		return
 	case "scoped_identifier", "scoped_type_identifier", "field_access":
 		w.addQual(c, n)
@@ -96,6 +96,15 @@ func (w *walker) java(n *sitter.Node, c ctx) {
 		return
 	case "marker_annotation", "annotation":
 		w.javaAnnotation(n, c) // on a parameter, a type use, or nested in an annotation
+		return
+	case "method_invocation":
+		for i, ch := range children(n) {
+			if n.FieldNameForChild(i) == "name" {
+				w.addRef(c, w.text(ch), namedChildCount(n.ChildByFieldName("arguments")))
+				continue
+			}
+			w.java(ch, c)
+		}
 		return
 	case "element_value_pair":
 		if key := n.ChildByFieldName("key"); key != nil && c.inAnn {
@@ -273,11 +282,18 @@ func (w *walker) javaMethod(n *sitter.Node, c ctx) {
 			d.Annotations = append(d.Annotations, w.javaModifiers(ch, c, d)...)
 		case n.FieldNameForChild(i) == "name":
 		case ch.Type() == "formal_parameters":
+			if ch.HasError() {
+				// Syntax the grammar does not know, such as String @Nullable ...
+				// args: the count is unreliable, so accept any number of arguments.
+				d.Varargs = true
+			}
 			for _, p := range children(ch) {
 				if p.Type() == "formal_parameter" || p.Type() == "spread_parameter" {
 					d.Params++
 					if p.Type() == "spread_parameter" {
-						d.Modifiers["varargs"] = true
+						d.Varargs = true
+					} else {
+						d.MinParams++
 					}
 					if mods := firstChildOfType(p, "modifiers"); mods != nil {
 						for _, a := range w.javaModifiers(mods, c, nil) {
