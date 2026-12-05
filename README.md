@@ -35,7 +35,7 @@ src/main/kotlin/com/example/kt/Greeting.kt:28:9: unreachable method: Registry.un
 
 ## Install
 
-Requires Go 1.23+ and a C compiler (tree-sitter is linked through cgo).
+Requires Go 1.27.4+ and a C compiler (tree-sitter is linked through cgo).
 
 ```
 go install github.com/liam-dev-c/dead-code/cmd/deadcode@latest
