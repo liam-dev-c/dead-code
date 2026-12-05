@@ -325,10 +325,9 @@ type ctx struct {
 	target *model.Decl // declaration that receives references; nil = file root
 	inBody bool        // inside executable code: nested declarations are local
 	inAnn  bool
-	// noStrings is set inside annotations whose string arguments are not
-	// names (@SuppressWarnings("unused") must not reference a member "unused").
-	noStrings bool
-	spelOnly  bool // see spelOnlyAnnotations
+	// annName and annAttr locate strings inside annotations; whether such a
+	// string names code is decided later by rules.IsCodeString.
+	annName, annAttr string
 	// companion is set inside a Kotlin companion object body: its members
 	// are attributed to the enclosing type and treated as static.
 	companion bool
@@ -374,90 +373,15 @@ func (w *walker) addQual(c ctx, n *sitter.Node) {
 	}
 }
 
-// Identifiers in annotation strings normally count as member references, for
-// @MethodSource("args"), SpEL such as @PreAuthorize("@authz.check(#id)"),
-// mappedBy = "owner" or @Bean(initMethod = "init"). textAnnotations hold
-// names, paths, keys, messages or data instead, and their strings are
-// ignored. Leave out any annotation with a string attribute that names code.
-var textAnnotations = map[string]bool{
-	// Documentation and tool directives
-	"SuppressWarnings": true, "Suppress": true, "Deprecated": true, "Description": true,
-	"Language": true, "ReplaceWith": true, "OptIn": true, "RequiresOptIn": true,
-	// Spring web and messaging: paths, media types, parameter and header names
-	"RequestMapping": true, "GetMapping": true, "PostMapping": true, "PutMapping": true,
-	"DeleteMapping": true, "PatchMapping": true, "HttpExchange": true, "GetExchange": true,
-	"PostExchange": true, "PutExchange": true, "DeleteExchange": true, "PatchExchange": true,
-	"RequestParam": true, "PathVariable": true, "RequestHeader": true, "CookieValue": true,
-	"RequestPart": true, "RequestAttribute": true, "SessionAttribute": true,
-	"SessionAttributes": true, "MatrixVariable": true, "CrossOrigin": true,
-	"ResponseStatus": true, "ModelAttribute": true, "InitBinder": true,
-	"MessageMapping": true, "SubscribeMapping": true, "SendTo": true, "SendToUser": true,
-	"DestinationVariable": true, "Header": true, "FeignClient": true,
-	// Spring beans and configuration: bean names, packages, resources, keys
-	"Component": true, "Service": true, "Repository": true, "Controller": true,
-	"RestController": true, "Configuration": true, "Qualifier": true, "Named": true,
-	"DependsOn": true, "Scope": true, "Profile": true, "ActiveProfiles": true,
-	"IfProfileValue": true, "ConfigurationProperties": true, "PropertySource": true,
-	"TestPropertySource": true, "ImportResource": true, "ComponentScan": true,
-	"EntityScan": true, "EnableJpaRepositories": true, "EnableMongoRepositories": true,
-	"ConditionalOnProperty": true, "ConditionalOnResource": true, "Endpoint": true,
-	"WebEndpoint": true, "ManagedResource": true, "Scheduled": true, "Async": true,
-	"Transactional": true, "Secured": true, "RolesAllowed": true, "Timed": true,
-	"Counted": true, "Observed": true, "SchedulerLock": true, "Sql": true,
-	"WithMockUser": true, "WithUserDetails": true,
-	// JAX-RS / CDI
-	"Path": true, "Produces": true, "Consumes": true, "QueryParam": true, "PathParam": true,
-	"HeaderParam": true, "FormParam": true, "CookieParam": true, "DefaultValue": true,
-	// Bean Validation messages and patterns
-	"Pattern": true, "Size": true, "Min": true, "Max": true, "NotNull": true, "NotBlank": true,
-	"NotEmpty": true, "Email": true, "Positive": true, "PositiveOrZero": true, "Negative": true,
-	"NegativeOrZero": true, "Past": true, "PastOrPresent": true, "Future": true,
-	"FutureOrPresent": true, "DecimalMin": true, "DecimalMax": true, "Digits": true,
-	"AssertTrue": true, "AssertFalse": true, "Null": true, "Length": true, "Range": true,
-	"URL": true,
-	// Persistence: table, column, sequence and collection names, SQL, JPQL
-	"Table": true, "Column": true, "JoinColumn": true, "JoinColumns": true, "JoinTable": true,
-	"SequenceGenerator": true, "TableGenerator": true, "GeneratedValue": true, "Index": true,
-	"UniqueConstraint": true, "DiscriminatorColumn": true, "DiscriminatorValue": true,
-	"CollectionTable": true, "Entity": true, "Formula": true, "Where": true, "SQLDelete": true,
-	"SQLRestriction": true, "Query": true, "NamedQuery": true, "NamedNativeQuery": true,
-	"Param": true, "Document": true, "Field": true, "Indexed": true,
-	// Serialised names and formats
-	"JsonProperty": true, "JsonAlias": true, "JsonFormat": true, "JsonTypeName": true,
-	"JsonRootName": true, "SerializedName": true, "SerialName": true, "JsonNames": true,
-	"XmlElement": true, "XmlRootElement": true, "XmlAttribute": true, "XmlElementWrapper": true,
-	// OpenAPI / Swagger documentation
-	"Schema": true, "Operation": true, "ApiOperation": true, "ApiModelProperty": true,
-	"Parameter": true, "Tag": true, "ApiResponse": true, "ApiModel": true, "ApiParam": true,
-	"Api": true, "ExampleObject": true, "Content": true, "ArraySchema": true,
-	"SecurityRequirement": true, "Server": true, "Info": true, "OpenAPIDefinition": true,
-	// Tests: display names, tags, data, resource paths, step text
-	"DisplayName": true, "Disabled": true, "Ignore": true, "Tags": true, "ValueSource": true,
-	"CsvSource": true, "CsvFileSource": true, "EnumSource": true,
-	"EnabledIfEnvironmentVariable": true, "DisabledIfEnvironmentVariable": true,
-	"EnabledIfSystemProperty": true, "DisabledIfSystemProperty": true,
-	"Given": true, "When": true, "Then": true, "And": true, "But": true,
-	// picocli
-	"Command": true, "Option": true, "Parameters": true,
-}
-
-// spelOnlyAnnotations take property placeholders (${...}) that are not code,
-// but may also take SpEL (#{bean.method()}) that is: only strings containing
-// SpEL count.
-var spelOnlyAnnotations = map[string]bool{
-	"Value": true, "KafkaListener": true, "RabbitListener": true, "JmsListener": true,
-	"SqsListener": true,
-}
-
 func (w *walker) addStr(c ctx, s string) {
-	if s == "" || c.noStrings || c.spelOnly && !strings.Contains(s, "#{") {
+	if s == "" {
 		return
 	}
 	switch {
 	case c.target == nil:
 		w.f.TopStr = append(w.f.TopStr, s)
 	case c.inAnn:
-		c.target.AnnStrs = append(c.target.AnnStrs, s)
+		c.target.AnnStrs = append(c.target.AnnStrs, model.AnnString{Annotation: c.annName, Attribute: c.annAttr, Value: s})
 	default:
 		c.target.Strings = append(c.target.Strings, s)
 	}

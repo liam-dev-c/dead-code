@@ -197,8 +197,26 @@ declaration instead:
 | Testing (with `-test`) | `@Test`, `@ParameterizedTest`, `@BeforeEach`/`@AfterAll`/..., TestNG, `@Nested`, `@MockBean`/`@MockitoBean`, `@Mock`, `@Container`, Cucumber steps, JMH `@Benchmark`, and test classes named `*Test`, `*Tests`, `*IT`, `*Spec` |
 | Gradle | `@TaskAction`, `@Input*`, `@Output*`, `@Classpath`, `@Nested`, ... |
 | Other | Dagger/Hilt modules, `@AutoService`, Android `@Keep`, picocli `@Command`/`@Option`, Guava `@Subscribe` |
-| Strings | String literals equal to a class FQN (`Class.forName("com.x.Foo")`). Identifiers inside annotation strings count as member uses (`@MethodSource("args")`, SpEL in `@PreAuthorize("@authz.check(#id)")`). |
+| Strings | String literals equal to a class FQN, in code or annotations (`Class.forName("com.x.Foo")`, `@ConditionalOnClass(name = "com.x.Foo")`). Annotation strings that are code count as member uses (see below). |
 | Your own | `-keep`, `-keep-annotation`, and `-library` for the public API |
+
+**Annotation strings** are code only if one of these holds:
+- the string is an expression: SpEL `#{…}`, `@bean.method(…)`, a `#variable`,
+  `T(…)`, or a `Class#member` reference;
+- it is assigned to an attribute that names members in any framework:
+  `mappedBy`, `initMethod`, `destroyMethod`, `factoryMethod`, `recover`,
+  `fallbackMethod`, `dataProvider`, `dependsOnMethods`, `exclude`, `of`,
+  `condition` or `unless`;
+- it is in an annotation whose strings all name members: `@MethodSource`,
+  `@FieldSource`, `@EnabledIf`, `@DisabledIf`, `@OrderBy`,
+  `@AttributeOverride`, `@JsonPropertyOrder`, ...
+
+Identifiers in such strings count as member uses, except SpEL variables
+(`#id`), which name parameters. Every other string is ignored: request paths,
+`${…}` placeholders, profile and bean names, messages, column names and test
+data. The exception is a string in an annotation the rules don't recognise,
+which could be a callback name. Its words don't keep anything alive, but a
+dead member with that name is reported at medium confidence.
 
 Annotations are matched by simple name. **Custom annotations** declared in
 the repository inherit the meaning of the annotations they are annotated
@@ -255,7 +273,7 @@ Reflection makes certainty impossible, so each finding is graded:
 | Confidence | When |
 |------------|------|
 | `high` | No known mechanism uses it. |
-| `medium` | It has an annotation that is neither recognised nor declared in the repository. Or it is a public bean accessor (getter/setter), or the field behind one. Or it is a Java method without `@Override` in a class with a library supertype, so it may implement a library method. Marker interfaces such as `Serializable` and `Cloneable` have no methods, so they don't count. Or it is marked `@SuppressWarnings("unused")`. |
+| `medium` | It has an annotation that is neither recognised nor declared in the repository. Or it is a public bean accessor (getter/setter), or the field behind one. Or it is a Java method without `@Override` in a class with a library supertype, so it may implement a library method. Marker interfaces such as `Serializable` and `Cloneable` have no methods, so they don't count. Or it is marked `@SuppressWarnings("unused")`. Or its name appears in a string of an unrecognised annotation. |
 | `low` | It is a field, property or accessor of a data-like type: Lombok `@Data`/`@Value`/`@Builder`/..., Kotlin `data class`, record, Jackson/JAXB-annotated, or a name ending in `Dto`, `Request`, `Response`, `Payload`, `Json`, `Body` or `Form`. Serialisation may use it. |
 
 Uncertainty propagates. Code reachable only from a medium (or low) finding is
@@ -326,6 +344,7 @@ as annotation sets:
 | `DataTypes` | Types whose members may be serialised; findings in them are low confidence. |
 | `Inject` | Injection annotations, used to explain findings. |
 | `Neutral` | Known annotations with no effect. Any other unknown annotation lowers confidence. |
+| `CodeAttributes`, `CodeAnnotations` | Annotation attributes, and whole annotations, whose strings name members (see [Roots](#3-roots)). |
 
 The file also lists the supertypes that make a Spring Data repository, the
 `Object` methods, the serialisation hooks and the Kotlin operator names.

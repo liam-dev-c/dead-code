@@ -7,6 +7,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Component;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
+import com.acme.hooks.AcmeHook;
 
 // Strings that are paths, placeholders, bean names or messages must not keep
 // members named like their words alive; SpEL and method names must.
@@ -19,6 +20,7 @@ public class AnnotationStrings {
     int sizeValue;
 
     @GetMapping("/orders/{status}")
+    @AcmeHook(callback = "onHook")
     @PreAuthorize("@stringHelpers.allowed(#status)")
     public String orders(@Size(message = "count too large") String status) {
         return "" + limitValue + sizeValue;
@@ -44,4 +46,8 @@ class StringHelpers {
     void limit() {} // dead
 
     void count() {} // dead
+
+    // Named in a string of an annotation the rules do not know: it might be a
+    // callback, so it is reported with medium confidence.
+    void onHook() {} // dead:medium
 }

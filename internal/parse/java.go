@@ -95,7 +95,16 @@ func (w *walker) java(n *sitter.Node, c ctx) {
 		w.addStr(c, w.javaString(n))
 		return
 	case "marker_annotation", "annotation":
-		c.inAnn = true
+		w.javaAnnotation(n, c) // on a parameter, a type use, or nested in an annotation
+		return
+	case "element_value_pair":
+		if key := n.ChildByFieldName("key"); key != nil && c.inAnn {
+			c.annAttr = w.text(key)
+		}
+		if v := n.ChildByFieldName("value"); v != nil {
+			w.java(v, c)
+		}
+		return
 	case "lambda_expression":
 		// Single untyped parameter: `x -> ...` declares x.
 		for i, ch := range children(n) {
@@ -169,10 +178,8 @@ func (w *walker) javaAnnotation(n *sitter.Node, c ctx) model.Annotation {
 	if args := n.ChildByFieldName("arguments"); args != nil {
 		a.Strings = w.collectStrings(args, w.javaString, "string_literal", "text_block")
 	}
-	c.inAnn = true
-	c.noStrings = c.noStrings || textAnnotations[a.Name]
-	c.spelOnly = c.spelOnly || spelOnlyAnnotations[a.Name]
-	w.java(n, c)
+	c.inAnn, c.annName, c.annAttr = true, a.Name, "value"
+	w.javaChildren(n, c)
 	return a
 }
 

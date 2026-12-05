@@ -47,6 +47,13 @@ type Annotation struct {
 	Strings []string // string literal arguments
 }
 
+// AnnString is a string literal inside an annotation argument.
+type AnnString struct {
+	Annotation string // simple name of the innermost enclosing annotation
+	Attribute  string // attribute the string is assigned to; "value" if unnamed
+	Value      string
+}
+
 // Decl is a declaration that can be reported as dead. Constructors, enum
 // constants, local declarations and members of anonymous classes are not
 // Decls: their references are attributed to the enclosing Decl.
@@ -68,7 +75,7 @@ type Decl struct {
 	Refs      []string // simple names used by this declaration
 	Qualified []string // dotted names used by this declaration, e.g. a.b.C
 	Strings   []string // string literals outside annotations
-	AnnStrs   []string // string literals inside annotations
+	AnnStrs   []AnnString
 
 	Members []*Decl // for types: directly contained declarations
 

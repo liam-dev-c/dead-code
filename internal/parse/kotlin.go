@@ -96,7 +96,18 @@ func (w *walker) kotlin(n *sitter.Node, c ctx) {
 		w.addStr(c, sb.String())
 		return
 	case "annotation":
-		c.inAnn = true
+		w.kotlinAnnotation(n, c) // on a parameter or nested in an annotation
+		return
+	case "value_argument":
+		// Named argument `name = value`: inside an annotation, name is the
+		// attribute; elsewhere it is a parameter name and still a reference.
+		if ch := children(n); c.inAnn && len(ch) > 2 && ch[0].Type() == "simple_identifier" && ch[1].Type() == "=" {
+			c.annAttr = w.text(ch[0])
+			for _, v := range ch[2:] {
+				w.kotlin(v, c)
+			}
+			return
+		}
 	}
 	w.kotlinChildren(n, c)
 }
@@ -161,10 +172,8 @@ func (w *walker) kotlinAnnotation(n *sitter.Node, c ctx) model.Annotation {
 	if ut != nil {
 		a.Name = w.userTypeName(ut)
 	}
-	c.inAnn = true
-	c.noStrings = c.noStrings || textAnnotations[a.Name]
-	c.spelOnly = c.spelOnly || spelOnlyAnnotations[a.Name]
-	w.kotlin(n, c)
+	c.inAnn, c.annName, c.annAttr = true, a.Name, "value"
+	w.kotlinChildren(n, c)
 	return a
 }
 

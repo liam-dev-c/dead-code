@@ -98,6 +98,7 @@ type analyzer struct {
 	inRepoAnns  map[string]bool
 	importAlias map[*model.File]map[string]model.Import
 	memberImps  map[*model.File]*memberImports
+	textNames   map[string]string // words in strings of unknown annotations -> annotation
 
 	live      map[*model.Decl]Reason
 	queue     []*model.Decl
@@ -150,8 +151,8 @@ func Run(res *parse.Result, opts Options) *Result {
 		topByFQN: map[string][]*model.Decl{}, alias: map[string][]aliasEntry{},
 		privAlias:  map[fileName][]aliasEntry{},
 		inRepoAnns: map[string]bool{}, importAlias: map[*model.File]map[string]model.Import{},
-		memberImps: map[*model.File]*memberImports{},
-		live:       map[*model.Decl]Reason{}, refNames: map[string]*model.Decl{},
+		memberImps: map[*model.File]*memberImports{}, textNames: map[string]string{},
+		live: map[*model.Decl]Reason{}, refNames: map[string]*model.Decl{},
 		ktNames: map[string]*model.Decl{}, fileNames: map[*model.File]map[string]*model.Decl{},
 		extMemo: map[*model.Decl]int{}, repoMemo: map[*model.Decl]int{},
 		superMemo: map[*model.Decl]supers{}, subtypes: map[*model.Decl][]*model.Decl{},
@@ -705,7 +706,11 @@ func (a *analyzer) process(d *model.Decl) {
 		a.resolveString(d.File, s, d, false)
 	}
 	for _, s := range d.AnnStrs {
-		a.resolveString(d.File, s, d, true)
+		if a.r.IsCodeString(s.Annotation, s.Attribute, s.Value) {
+			a.resolveString(d.File, s.Value, d, true)
+		} else {
+			a.annotationText(s, d)
+		}
 	}
 }
 
@@ -930,6 +935,28 @@ func (a *analyzer) resolveString(f *model.File, s string, from *model.Decl, inAn
 	}
 }
 
+// annotationText handles annotation strings that are not code: paths,
+// placeholders, names, messages. They may still hold a class name
+// (@ConditionalOnClass(name = "com.x.Foo")). In an annotation the rules do not
+// know, any string might name a member, so its words are remembered: a dead
+// member with such a name is reported with medium confidence, not kept alive.
+func (a *analyzer) annotationText(s model.AnnString, from *model.Decl) {
+	unknown := !a.r.IsKnown(s.Annotation) || a.inRepoAnns[s.Annotation]
+	for _, tok := range identToken.FindAllString(s.Value, -1) {
+		if t, ok := a.typesByFQN[tok]; ok {
+			a.mark(t, Reason{Kind: "string", From: from, Detail: "named in @" + s.Annotation})
+		}
+		if !unknown {
+			continue
+		}
+		for _, part := range strings.Split(tok, ".") {
+			if _, ok := a.textNames[part]; !ok {
+				a.textNames[part] = s.Annotation
+			}
+		}
+	}
+}
+
 // typeVisible approximates Java/Kotlin name resolution for a simple type
 // name used in file f: same file, same package, explicit or wildcard import.
 // Nested types are matched by name alone (they can be inherited).
@@ -1024,6 +1051,9 @@ func (a *analyzer) classify(d *model.Decl) (Confidence, string) {
 				}
 			}
 		}
+	}
+	if ann, ok := a.textNames[d.Name]; ok {
+		return Medium, "named in a string of @" + ann + ", which may refer to it"
 	}
 	// Java does not require @Override: a method of a type with a library
 	// supertype may implement it (e.g. for a newer library version).

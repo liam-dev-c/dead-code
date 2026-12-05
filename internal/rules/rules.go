@@ -7,7 +7,10 @@
 // annotation inherit its meaning (Spring's stereotype model).
 package rules
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 type Set map[string]bool
 
@@ -52,6 +55,12 @@ type Rules struct {
 	NeutralPrefixes []string
 	// RepositorySupertypes: interfaces implemented at runtime by Spring Data.
 	RepositorySupertypes Set
+	// CodeAttributes are annotation attributes whose strings name members in
+	// any framework: mappedBy = "owner", initMethod = "init", ...
+	CodeAttributes Set
+	// CodeAnnotations are annotations whose strings all name members:
+	// @MethodSource("args"), @OrderBy("name"), @JsonPropertyOrder({"a", "b"}).
+	CodeAnnotations Set
 	// MarkerInterfaces declare no methods, so implementing one cannot make a
 	// method an override.
 	MarkerInterfaces Set
@@ -260,6 +269,12 @@ func Default() *Rules {
 			"CassandraRepository", "KeyValueRepository", "RevisionRepository",
 			"JpaRepositoryImplementation", "ListQuerydslPredicateExecutor",
 		),
+		CodeAttributes: set("mappedBy", "initMethod", "destroyMethod", "factoryMethod",
+			"recover", "fallbackMethod", "dataProvider", "dependsOnMethods", "exclude", "of",
+			"onlyExplicitlyIncluded", "condition", "unless"),
+		CodeAnnotations: set("MethodSource", "FieldSource", "EnabledIf", "DisabledIf",
+			"OrderBy", "AttributeOverride", "AssociationOverride", "MapKey",
+			"JsonPropertyOrder", "JsonIgnoreProperties", "JsonIncludeProperties"),
 		MarkerInterfaces: set("Serializable", "Cloneable", "RandomAccess", "EventListener",
 			"Remote", "Annotation", "Any"),
 		ObjectMethods: set("toString", "equals", "hashCode", "clone", "finalize", "compareTo", "close"),
@@ -275,6 +290,18 @@ func Default() *Rules {
 			"component6", "component7", "component8", "component9", "component10",
 		),
 	}
+}
+
+// spelLike matches strings that are expressions rather than names: SpEL
+// templates (#{...}), type references (T(...)), bean references (@bean.x),
+// variables (#id), and Class#member references. Paths, ${...} placeholders,
+// messages and plain names do not match.
+var spelLike = regexp.MustCompile(`#\{|\bT\(|(?:^|[^\w$])[#@][A-Za-z_$]|[\w$]#[A-Za-z_$]`)
+
+// IsCodeString reports whether a string in attribute attr of annotation ann
+// may name members.
+func (r *Rules) IsCodeString(ann, attr, s string) bool {
+	return r.CodeAttributes[attr] || r.CodeAnnotations[ann] || spelLike.MatchString(s)
 }
 
 // IsNeutral reports whether an annotation is known not to affect reachability.
@@ -293,5 +320,6 @@ func (r *Rules) IsNeutral(name string) bool {
 // IsKnown reports whether the annotation is understood by the rules at all.
 func (r *Rules) IsKnown(name string) bool {
 	return r.IsNeutral(name) || r.RootTypes[name] || r.RootMembers[name] || r.OwnerMembers[name] ||
+		r.CodeAnnotations[name] ||
 		r.RootParams[name] || r.BoundTypes[name] || r.DataTypes[name] || r.Inject[name]
 }
