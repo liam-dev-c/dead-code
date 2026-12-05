@@ -64,8 +64,10 @@ type Rules struct {
 	// MarkerInterfaces declare no methods, so implementing one cannot make a
 	// method an override.
 	MarkerInterfaces Set
-	// ObjectMethods are always dispatched dynamically when overridden.
-	ObjectMethods Set
+	// ObjectMethods are java.lang.Object's overridable methods with their
+	// parameter counts. They are dispatched dynamically whether or not the
+	// override is annotated (string concatenation, collections, logging).
+	ObjectMethods map[string]int
 	// Serialization members are invoked by java.io serialisation.
 	Serialization Set
 	// KotlinOperators: `operator fun` with these names are invoked implicitly
@@ -277,7 +279,7 @@ func Default() *Rules {
 			"JsonPropertyOrder", "JsonIgnoreProperties", "JsonIncludeProperties"),
 		MarkerInterfaces: set("Serializable", "Cloneable", "RandomAccess", "EventListener",
 			"Remote", "Annotation", "Any"),
-		ObjectMethods: set("toString", "equals", "hashCode", "clone", "finalize", "compareTo", "close"),
+		ObjectMethods: map[string]int{"toString": 0, "equals": 1, "hashCode": 0, "clone": 0, "finalize": 0},
 		Serialization: set("serialVersionUID", "serialPersistentFields", "readObject",
 			"writeObject", "readObjectNoData", "readResolve", "writeReplace", "readExternal",
 			"writeExternal"),

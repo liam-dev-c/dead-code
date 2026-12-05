@@ -244,7 +244,15 @@ Starting from the roots, everything a live declaration uses becomes live:
   interface, and entry points declared on an interface, as in API-first
   controllers that implement an OpenAPI-generated `@GetMapping` interface.
 - **Live as soon as their class is:**
-  - overrides of library methods (`Runnable.run`, `toString`, ...);
+  - `Object` methods matched by signature (`toString()`, `equals(Object)`,
+    `hashCode()`, `clone()`, `finalize()`), with or without `@Override`;
+  - overrides of library methods marked `@Override` or `override`
+    (`Runnable.run`, `Comparator.compare`, ...);
+  - Java overrides of library methods *without* `@Override`, when another
+    class in the repository overrides the same method of the same library
+    type with the annotation. For example, one `@Override public void run()`
+    in a `Runnable` shows that every `public void run()` in a `Runnable` is an
+    override;
   - Kotlin `operator` functions (`invoke`, `getValue`, `componentN`, ...);
   - `java.io` serialisation hooks (`serialVersionUID`, `readObject`, ...);
   - every field and bean accessor of `@Entity`, `@Embeddable`,
@@ -273,7 +281,7 @@ Reflection makes certainty impossible, so each finding is graded:
 | Confidence | When |
 |------------|------|
 | `high` | No known mechanism uses it. |
-| `medium` | It has an annotation that is neither recognised nor declared in the repository. Or it is a public bean accessor (getter/setter), or the field behind one. Or it is a Java method without `@Override` in a class with a library supertype, so it may implement a library method. Marker interfaces such as `Serializable` and `Cloneable` have no methods, so they don't count. Or it is marked `@SuppressWarnings("unused")`. Or its name appears in a string of an unrecognised annotation. |
+| `medium` | It has an annotation that is neither recognised nor declared in the repository. Or it is a public bean accessor (getter/setter), or the field behind one. Or it is a Java method without `@Override` in a class with a library supertype, and nothing in the repository shows it overrides one, so it may implement a library method. Marker interfaces such as `Serializable` and `Cloneable` have no methods, so they don't count. Or it is marked `@SuppressWarnings("unused")`. Or its name appears in a string of an unrecognised annotation. |
 | `low` | It is a field, property or accessor of a data-like type: Lombok `@Data`/`@Value`/`@Builder`/..., Kotlin `data class`, record, Jackson/JAXB-annotated, or a name ending in `Dto`, `Request`, `Response`, `Payload`, `Json`, `Body` or `Form`. Serialisation may use it. |
 
 Uncertainty propagates. Code reachable only from a medium (or low) finding is

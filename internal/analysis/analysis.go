@@ -109,6 +109,8 @@ type analyzer struct {
 	extMemo   map[*model.Decl]int // 0 unknown, 1 visiting, 2 no, 3 yes
 	repoMemo  map[*model.Decl]int
 	superMemo map[*model.Decl]supers
+	libAnc    map[*model.Decl][]string
+	learned   map[libMethod]bool            // library methods overridden with @Override somewhere
 	subtypes  map[*model.Decl][]*model.Decl // direct in-repo subtypes
 
 	// A name used from a given file resolves the same way every time:
@@ -136,6 +138,11 @@ type memberImports struct {
 	wildcard []*model.Decl            // owners of `import static a.B.*`
 }
 
+type libMethod struct {
+	super, name string
+	params      int
+}
+
 type supers struct {
 	internal []*model.Decl
 	external []string
@@ -156,9 +163,11 @@ func Run(res *parse.Result, opts Options) *Result {
 		ktNames: map[string]*model.Decl{}, fileNames: map[*model.File]map[string]*model.Decl{},
 		extMemo: map[*model.Decl]int{}, repoMemo: map[*model.Decl]int{},
 		superMemo: map[*model.Decl]supers{}, subtypes: map[*model.Decl][]*model.Decl{},
+		libAnc: map[*model.Decl][]string{}, learned: map[libMethod]bool{},
 		doneRefs: map[fileName]bool{}, doneNames: map[langName]bool{},
 	}
 	a.index()
+	a.learnLibraryMethods()
 	a.metaAnnotations()
 	a.roots()
 	a.drain()
@@ -520,12 +529,22 @@ func (a *analyzer) isPublicAPI(d *model.Decl) bool {
 // it is invoked by the runtime rather than by a visible call.
 func (a *analyzer) ownerRoot(d *model.Decl) (Reason, bool) {
 	o := d.Owner
+	if n, ok := a.r.ObjectMethods[d.Name]; ok && d.Params == n && canOverride(d) {
+		return Reason{Kind: "override", From: o, Detail: "overrides Object." + d.Name}, true
+	}
 	if d.Has("override") || d.HasAnnotation("Override") {
-		if a.r.ObjectMethods[d.Name] {
-			return Reason{Kind: "override", From: o, Detail: "overrides Object." + d.Name}, true
-		}
 		if a.hasExternalAncestor(o) {
 			return Reason{Kind: "override", From: o, Detail: "overrides a library method"}, true
+		}
+	} else if d.File.Lang == model.Java && canOverride(d) {
+		// Java's @Override is optional. If another class in the repository
+		// overrides the same library method with the annotation, this is
+		// an override too.
+		for _, ext := range a.libraryAncestors(o) {
+			if a.learned[libMethod{ext, d.Name, d.Params}] {
+				return Reason{Kind: "override", From: o,
+					Detail: "implements " + ext + "." + d.Name + ", seen with @Override elsewhere"}, true
+			}
 		}
 	}
 	if d.Has("operator") && a.r.KotlinOperators[d.Name] {
@@ -601,27 +620,51 @@ func (a *analyzer) supertypes(t *model.Decl) (internal []*model.Decl, external [
 	return
 }
 
-// hasLibrarySupertype reports whether t explicitly extends or implements,
-// directly or through repository types, a type defined outside the
-// repository. Unlike hasExternalAncestor it ignores implicit supertypes
-// (java.lang.Enum, Record), which have no methods worth overriding by accident.
-func (a *analyzer) hasLibrarySupertype(t *model.Decl, seen map[*model.Decl]bool) bool {
-	if seen[t] {
-		return false
+// libraryAncestors returns the library types that t explicitly extends or
+// implements, directly or through repository types. Marker interfaces are
+// left out, and so are implicit supertypes (Object, Enum, Record); compare
+// hasExternalAncestor.
+func (a *analyzer) libraryAncestors(t *model.Decl) []string {
+	if v, ok := a.libAnc[t]; ok {
+		return v
 	}
-	seen[t] = true
+	a.libAnc[t] = nil // breaks cycles in malformed hierarchies
+	var out []string
+	seen := map[string]bool{}
+	add := func(e string) {
+		if !seen[e] && !a.r.MarkerInterfaces[e] {
+			seen[e] = true
+			out = append(out, e)
+		}
+	}
 	in, ext := a.supertypes(t)
 	for _, e := range ext {
-		if !a.r.MarkerInterfaces[e] {
-			return true
-		}
+		add(e)
 	}
 	for _, s := range in {
-		if a.hasLibrarySupertype(s, seen) {
-			return true
+		for _, e := range a.libraryAncestors(s) {
+			add(e)
 		}
 	}
-	return false
+	a.libAnc[t] = out
+	return out
+}
+
+// learnLibraryMethods records which library methods the repository overrides
+// with @Override or `override`: an annotated override of nothing in the
+// repository must override a method of one of its owner's library ancestors.
+func (a *analyzer) learnLibraryMethods() {
+	for _, d := range a.decls {
+		if !canOverride(d) || !(d.Has("override") || d.HasAnnotation("Override")) {
+			continue
+		}
+		if a.overridden(d, false) != nil {
+			continue
+		}
+		for _, ext := range a.libraryAncestors(d.Owner) {
+			a.learned[libMethod{ext, d.Name, d.Params}] = true
+		}
+	}
 }
 
 // hasExternalAncestor reports whether t inherits from a type defined outside
@@ -750,7 +793,11 @@ func (a *analyzer) markOverriders(t, m *model.Decl, seen map[*model.Decl]bool) {
 	}
 }
 
-func (a *analyzer) liveOverridden(m *model.Decl) *model.Decl {
+func (a *analyzer) liveOverridden(m *model.Decl) *model.Decl { return a.overridden(m, true) }
+
+// overridden returns a repository method that m overrides, optionally only
+// a live one.
+func (a *analyzer) overridden(m *model.Decl, onlyLive bool) *model.Decl {
 	if !canOverride(m) {
 		return nil
 	}
@@ -764,7 +811,8 @@ func (a *analyzer) liveOverridden(m *model.Decl) *model.Decl {
 			}
 			seen[s] = true
 			for _, base := range s.Members {
-				if _, live := a.live[base]; live && base.Kind == model.KindMethod && overrides(m, base) {
+				_, live := a.live[base]
+				if (live || !onlyLive) && base.Kind == model.KindMethod && overrides(m, base) {
 					return base
 				}
 			}
@@ -1059,7 +1107,7 @@ func (a *analyzer) classify(d *model.Decl) (Confidence, string) {
 	// supertype may implement it (e.g. for a newer library version).
 	if d.Kind == model.KindMethod && d.File.Lang == model.Java && canOverride(d) &&
 		d.Owner.Kind != model.KindInterface && !d.Has("abstract") &&
-		!d.HasAnnotation("Override") && a.hasLibrarySupertype(d.Owner, map[*model.Decl]bool{}) {
+		!d.HasAnnotation("Override") && len(a.libraryAncestors(d.Owner)) > 0 {
 		return Medium, "may override a method of a library supertype"
 	}
 	if d.Kind.IsVariable() || isAccessor(d) {
