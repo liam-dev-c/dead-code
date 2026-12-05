@@ -893,6 +893,11 @@ func (a *analyzer) resolveQualified(q string, from *model.Decl) {
 }
 
 var identToken = regexp.MustCompile(`[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*`)
+
+// spelVariable matches SpEL variables such as #status, #root and #this, which
+// name parameters and context objects rather than members. A # directly after
+// an identifier (com.x.Foo#method, as in @MethodSource) is not a variable.
+var spelVariable = regexp.MustCompile(`(^|[^\w$])#[A-Za-z_$][\w$]*`)
 var plainIdent = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
 
 // resolveString handles names hidden in string literals: fully-qualified
@@ -914,7 +919,7 @@ func (a *analyzer) resolveString(f *model.File, s string, from *model.Decl, inAn
 		}
 		return
 	}
-	for _, tok := range identToken.FindAllString(s, -1) {
+	for _, tok := range identToken.FindAllString(spelVariable.ReplaceAllString(s, "$1"), -1) {
 		if t, ok := a.typesByFQN[tok]; ok {
 			a.mark(t, why)
 		}

@@ -163,6 +163,7 @@ func (w *walker) kotlinAnnotation(n *sitter.Node, c ctx) model.Annotation {
 	}
 	c.inAnn = true
 	c.noStrings = c.noStrings || textAnnotations[a.Name]
+	c.spelOnly = c.spelOnly || spelOnlyAnnotations[a.Name]
 	w.kotlin(n, c)
 	return a
 }
